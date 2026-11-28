@@ -1,0 +1,134 @@
+"""S4: which cars get a warning (doc 7.4)."""
+from __future__ import annotations
+
+import time
+
+from ..core.bus import Bus
+from ..core.geo import haversine_m, heading_diff
+from ..core.route_data import AMBULANCE_ROUTE_SEGMENTS, MAIN_ROUTE
+
+PREFILTER_RADIUS_M = 600.0
+HEADING_TOLERANCE_DEG = 45.0
+ALERT_DISTANCE_M = 400.0
+ALERT_ETA_S = 25.0
+CLEAR_TRIGGER_M = -20.0
+MIN_UPDATE_SPACING_S = 3.0
+MIN_ETA_CHANGE_S = 5.0
+
+NONE, ALERTED, CLEARED = "NONE", "ALERTED", "CLEARED"
+
+
+class AlertPairState:
+    def __init__(self) -> None:
+        self.state = NONE
+        self.last_sent_ts: float = 0.0
+        self.last_eta_s: float | None = None
+
+
+def decide_alert(
+    pair: AlertPairState,
+    car_lat: float,
+    car_lng: float,
+    car_heading: float,
+    car_segment_id: str,
+    amb_progress: dict,
+    now: float,
+) -> dict | None:
+    amb_route_pos = amb_progress["route_pos_m"]
+    amb_speed = amb_progress["smoothed_speed_mps"]
+
+    if pair.state == CLEARED:
+        return None
+
+    amb_proj_lat, amb_proj_lng = None, None  # not needed: we use route positions directly
+
+    # Step 1: cheap prefilter needs an approximate ambulance lat/lng, which
+    # we don't carry in amb.progress; use route_pos distance as the filter
+    # instead (equivalent for a corridor-shaped route) plus a generous cap.
+    car_proj = MAIN_ROUTE.project(car_lat, car_lng)
+    straight_ish = abs(car_proj.route_pos_m - amb_route_pos)
+    if straight_ish > PREFILTER_RADIUS_M * 3:
+        return None
+
+    # Step 2: on the ambulance's remaining route?
+    if car_segment_id not in AMBULANCE_ROUTE_SEGMENTS:
+        return None
+
+    # Step 3: same direction?
+    route_heading = MAIN_ROUTE.route_heading_at(car_proj.route_pos_m)
+    if heading_diff(car_heading, route_heading) > HEADING_TOLERANCE_DEG:
+        return None
+
+    # Step 4: ahead of the ambulance, within range?
+    d = car_proj.route_pos_m - amb_route_pos
+    if d <= 0:
+        if pair.state == ALERTED and d < CLEAR_TRIGGER_M:
+            pair.state = CLEARED
+            return {"state": CLEARED, "distance_m": round(d, 1), "eta_s": None, "message_type": "ambulance_passed"}
+        return None
+
+    if amb_speed <= 0:
+        return None
+    eta_to_car = d / amb_speed
+
+    if not (0 < d <= ALERT_DISTANCE_M and eta_to_car <= ALERT_ETA_S):
+        return None
+
+    # Step 5: throttling
+    if pair.state == ALERTED:
+        spacing_ok = (now - pair.last_sent_ts) >= MIN_UPDATE_SPACING_S
+        eta_changed = pair.last_eta_s is None or abs(eta_to_car - pair.last_eta_s) >= MIN_ETA_CHANGE_S
+        if not (spacing_ok and eta_changed):
+            return None
+
+    pair.state = ALERTED
+    pair.last_sent_ts = now
+    pair.last_eta_s = eta_to_car
+    return {
+        "state": ALERTED,
+        "distance_m": round(d, 1),
+        "eta_s": round(eta_to_car, 2),
+        "message_type": "ambulance_approaching_from_behind_move_left",
+    }
+
+
+async def run_s4(bus: Bus, veh_clean_topic: str, progress_topic: str, alerts_topic: str) -> None:
+    pairs: dict[str, AlertPairState] = {}
+    latest_progress: dict | None = None
+
+    async def watch_progress():
+        nonlocal latest_progress
+        async for msg in bus.consume(progress_topic):
+            latest_progress = msg.value
+
+    import asyncio
+
+    asyncio.create_task(watch_progress())
+
+    async for msg in bus.consume(veh_clean_topic):
+        if latest_progress is None or not latest_progress.get("on_route", True):
+            continue
+        vid = msg.key
+        pair = pairs.setdefault(vid, AlertPairState())
+        result = decide_alert(
+            pair,
+            msg.value["lat"],
+            msg.value["lng"],
+            msg.value["heading_deg"],
+            msg.value["segment_id"],
+            latest_progress,
+            time.time(),
+        )
+        if result:
+            await bus.publish(
+                alerts_topic,
+                vid,
+                {
+                    "alert_id": f"{vid}-{int(time.time() * 1000)}",
+                    "ambulance_id": latest_progress["ambulance_id"],
+                    "vehicle_id": vid,
+                    "segment_id": msg.value["segment_id"],
+                    "src_ts": int(time.time() * 1000),
+                    **result,
+                },
+            )

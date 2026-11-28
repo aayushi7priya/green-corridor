@@ -1,0 +1,785 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Green Corridor Pipeline</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a; --text: #e6e9ef; --muted: #9aa3b2;
+    --green: #2ecc71; --yellow: #f1c40f; --red: #e74c3c; --accent: #4f8cff;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f5f7; --panel: #ffffff; --border: #dde1e8; --text: #1a1d23; --muted: #666f7d;
+    --accent: #2f6fe0;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: -apple-system, Segoe UI, Roboto, sans-serif; transition: background .15s, color .15s; display: flex; flex-direction: column; }
+  /* Dark mode has no dark OSM tile source available without an API key, so
+     the tile pane is inverted + hue-rotated back to a sane palette -- a
+     common no-key trick for a dark map to match the rest of the dark UI. */
+  :root[data-theme="dark"] .leaflet-tile-pane,
+  :root:not([data-theme="light"]) .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9);
+  }
+  :root[data-theme="light"] .leaflet-tile-pane { filter: none; }
+  .banner { background: #5a1f1f; color: #ffd9d9; text-align: center; padding: 6px; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+  .layout { display: grid; grid-template-columns: 1fr 360px; flex: 1; min-height: 0; }
+  @media (max-width: 760px) {
+    .layout { grid-template-columns: 1fr; grid-template-rows: 50vh 1fr; }
+    #map { min-height: 300px; }
+    .side { border-left: none; border-top: 1px solid var(--border); }
+  }
+  #map { width: 100%; height: 100%; background: #0b0d11; }
+  .side { display: flex; flex-direction: column; border-left: 1px solid var(--border); overflow-y: auto; }
+  .panel { padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .panel h3 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.active { background: var(--accent); border-color: var(--accent); }
+  .metrics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }
+  .metric { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  .metric .val { font-size: 18px; font-weight: 700; }
+  .metric .lbl { color: var(--muted); font-size: 11px; }
+  .signal-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 5px 0; border-bottom: 1px dashed var(--border); }
+  .signal-row .sig-name { font-weight: 600; }
+  .signal-row .sig-status { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex-shrink: 0; }
+  .log { flex: 1; overflow-y: auto; font-size: 11px; font-family: ui-monospace, monospace; padding: 8px 14px; }
+  .log div { padding: 2px 0; border-bottom: 1px solid #1d212b; }
+  .log .tag-cmd { color: #7fb0ff; }
+  .log .tag-alert { color: #f1c40f; }
+  .log .tag-release { color: #9aa3b2; }
+  .log .tag-cannot { color: #e67e22; font-weight: 600; }
+  .timer-row { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }
+  .subgroup { margin-bottom: 8px; }
+  .subgroup .sub-lbl { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 4px; display: block; }
+  .metric { position: relative; cursor: help; }
+  .help-banner { background: var(--panel); border-bottom: 1px solid var(--border); padding: 8px 14px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .help-banner b { color: var(--text); }
+
+  /* Map legend overlay */
+  .legend { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 11px; line-height: 1.9; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  .legend h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .legend .row { display: flex; align-items: center; gap: 7px; }
+  .legend .swatch { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+  .legend .swatch.ring { box-shadow: 0 0 0 2px #fff; }
+  .legend .line { width: 18px; height: 3px; border-radius: 2px; display: inline-block; }
+
+  /* Smooth 1Hz GPS ticks into visible motion instead of instant jumps. */
+  .leaflet-marker-icon { transition: transform 0.95s linear; }
+  @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(79,140,255,.6); } 50% { box-shadow: 0 0 0 6px rgba(79,140,255,0); } }
+  #btn-start.pulse { animation: pulse 1.6s infinite; background: var(--accent); border-color: var(--accent); }
+  .status-strip { font-size: 12px; padding: 8px 14px; display: flex; gap: 14px; flex-wrap: wrap; border-bottom: 1px solid var(--border); background: var(--panel); }
+  .status-strip .item { display: flex; align-items: center; gap: 5px; }
+  .status-strip .led { width: 8px; height: 8px; border-radius: 50%; background: #555; }
+  .status-strip .led.on { background: #2ecc71; }
+  .scenario-banner { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 14px; }
+  .scenario-banner:empty { display: none; }
+  .scenario-chip { font-size: 11px; font-weight: 700; letter-spacing: .02em; padding: 3px 9px; border-radius: 999px; background: #5a3a1f; color: #ffd9a8; margin-bottom: 8px; }
+  .scenario-chip.danger { background: #5a1f1f; color: #ffd9d9; }
+
+  /* Intro / pitch overlay */
+  .intro-overlay { position: fixed; inset: 0; background: rgba(5,6,9,.78); z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .intro-overlay.hidden { display: none; }
+  .intro-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; max-width: 560px; width: 100%; padding: 28px 30px; box-shadow: 0 20px 60px rgba(0,0,0,.4); max-height: 88vh; overflow-y: auto; }
+  .intro-card h1 { margin: 0 0 4px; font-size: 22px; }
+  .intro-card .tag { color: var(--muted); font-size: 13px; margin-bottom: 18px; display: block; }
+  .intro-card .pitch-line { display: flex; gap: 10px; margin-bottom: 12px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
+  .intro-card .pitch-line .num { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .intro-card .actions { display: flex; gap: 10px; margin-top: 20px; }
+  .intro-card button { padding: 10px 16px; font-size: 13px; }
+  .intro-card .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; flex: 1; }
+  .intro-card .btn-secondary { flex: 1; }
+  #btn-replay-intro { position: fixed; bottom: 14px; left: 14px; z-index: 500; font-size: 11px; opacity: .75; }
+
+  /* Impact hero -- the headline number judges should remember */
+  .impact-hero { display: none; margin: 0; padding: 10px 14px; background: linear-gradient(90deg, #103a1f, #16532b); border-bottom: 1px solid #1f6e37; color: #d6ffe4; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .impact-hero.show { display: flex; animation: hero-in .4s ease-out; }
+  @keyframes hero-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+  .impact-hero .big { font-size: 26px; font-weight: 800; color: #6cf2a1; }
+  .impact-hero .sub { font-size: 12px; color: #b9e9c8; }
+  .impact-hero .dismiss { margin-left: auto; background: transparent; border: none; color: #b9e9c8; cursor: pointer; font-size: 16px; }
+  #demo-script-status { font-size: 11px; color: var(--muted); margin-top: 4px; min-height: 14px; }
+</style>
+</head>
+<body>
+  <div class="intro-overlay" id="intro-overlay">
+    <div class="intro-card">
+      <h1>Green Corridor Pipeline</h1>
+      <span class="tag">An event-driven green corridor for ambulances — simulated end-to-end, built for this hackathon.</span>
+      <div class="pitch-line"><span class="num">1</span><span>An ambulance streams GPS at 1Hz. Background traffic (cars + side-street cross traffic) streams the same way, on real road geometry.</span></div>
+      <div class="pitch-line"><span class="num">2</span><span>A pipeline of stages — clean → track → signal-decide → vehicle-alert → metrics — turns that into two things in real time: signal preemption commands, and "move aside" warnings to cars directly ahead of the ambulance.</span></div>
+      <div class="pitch-line"><span class="num">3</span><span>A one-click <b>baseline vs. corridor</b> replay runs the same route twice, same traffic, same signal timing — once with the pipeline off, once on — so the time saved is measured, not claimed.</span></div>
+      <div class="pitch-line"><span class="num">4</span><span>Everything here is honestly scoped: see the "What this is / isn't" panel in the sidebar for exactly what's simulated vs. real.</span></div>
+      <div class="actions">
+        <button class="btn-primary" id="btn-guided-demo">▶ Run guided demo</button>
+        <button class="btn-secondary" id="btn-explore">Explore myself</button>
+      </div>
+      <div id="demo-script-status"></div>
+    </div>
+  </div>
+  <div class="impact-hero" id="impact-hero">
+    <span class="big" id="impact-hero-big">—</span>
+    <span class="sub" id="impact-hero-sub"></span>
+    <button class="dismiss" id="impact-hero-dismiss" title="Dismiss">✕</button>
+  </div>
+  <button id="btn-replay-intro" title="Show the pitch overlay again">What is this?</button>
+  <div class="banner">SIMULATION ONLY — no real vehicles, signals, or drivers are affected</div>
+  <div class="help-banner">
+    <b>Red dot with 🚑</b> = the ambulance. <b>Grey dots</b> = background cars.
+    <b>Yellow dots</b> = cars just warned about the ambulance. <b>Squares on the route</b> = traffic
+    signals, coloured by their current light (green / yellow / red); a white ring means the
+    pipeline is holding or extending that green for the ambulance. Full key is in the map's
+    bottom-left corner.
+  </div>
+  <div class="status-strip">
+    <span class="item"><span class="led on" id="led-sim"></span>Simulation running</span>
+    <span class="item"><span class="led" id="led-amb"></span><span id="amb-status">Ambulance idle — click "Start ambulance"</span></span>
+    <span class="item" id="amb-speed" style="display:none;">Speed: <b id="amb-speed-val">0</b> km/h</span>
+  </div>
+  <div class="scenario-banner" id="scenario-banner"></div>
+  <div class="layout">
+    <div id="map"></div>
+    <div class="side">
+      <div class="panel">
+        <h3>Controls</h3>
+        <div class="subgroup">
+          <span class="sub-lbl">Run</span>
+          <div class="controls">
+            <button id="btn-sim" class="active">Stop simulation</button>
+            <button id="btn-start" class="pulse">Start ambulance</button>
+            <button id="btn-reset">Reset</button>
+          </div>
+        </div>
+        <div class="subgroup">
+          <span class="sub-lbl">Scenario tests (doc §3)</span>
+          <div class="controls">
+            <button id="btn-corridor" class="active" title="Toggle whether the pipeline requests green clearance at all">Corridor: ON</button>
+            <button id="btn-feed" title="Simulate the ambulance's GPS feed dropping out">Cut feed</button>
+            <button id="btn-offroute" title="Simulate the ambulance leaving its planned route">Send off-route</button>
+            <button id="btn-noise" class="active" title="GPS jitter / drops / duplicates on all feeds">Noise: ON</button>
+            <button id="btn-stress" title="Scales background cars from 40 to 2000 to show pipeline throughput. Only a sample is drawn on the map for performance -- the full count is simulated and processed.">Stress mode: OFF</button>
+          </div>
+          <div id="stress-note" style="font-size:11px; color:var(--muted); margin-top:4px;"></div>
+        </div>
+        <div class="subgroup">
+          <span class="sub-lbl">Appearance</span>
+          <div class="controls">
+            <button id="btn-theme">Light mode</button>
+          </div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Baseline vs corridor replay</h3>
+        <div class="controls" style="margin-bottom:8px;">
+          <button id="btn-compare" title="Runs the same route twice, sped up: once with the corridor off, once on, with the same cars and signal timing">Run baseline vs corridor</button>
+        </div>
+        <div id="compare-status" style="font-size:12px; color:var(--muted);">Not run yet.</div>
+        <div id="compare-result" style="display:none; margin-top:8px;">
+          <div class="timer-row"><span>Baseline travel time</span><span id="cmp-baseline-time">-</span></div>
+          <div class="timer-row"><span>Corridor travel time</span><span id="cmp-corridor-time">-</span></div>
+          <div class="timer-row"><span>Baseline stopped at reds</span><span id="cmp-baseline-stopped">-</span></div>
+          <div class="timer-row"><span>Corridor stopped at reds</span><span id="cmp-corridor-stopped">-</span></div>
+          <div class="timer-row" style="font-weight:700; border-top:1px solid var(--border); padding-top:6px; margin-top:4px;"><span>Time saved</span><span id="cmp-saved">-</span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Baseline vs corridor</h3>
+        <div class="timer-row"><span>Elapsed (ambulance running)</span><span id="elapsed">0.0s</span></div>
+        <div class="timer-row"><span>Stopped at red (this run)</span><span id="stopped-time">0.0s</span></div>
+      </div>
+      <div class="panel">
+        <h3>Metrics</h3>
+        <div class="metrics-grid">
+          <div class="metric" title="Time from the ambulance's GPS timestamp to the pipeline publishing a signal command"><div class="val" id="m-p50">-</div><div class="lbl">latency p50 (ms)</div></div>
+          <div class="metric" title="Same, 95th percentile (worst-case-ish)"><div class="val" id="m-p95">-</div><div class="lbl">latency p95 (ms)</div></div>
+          <div class="metric" title="Signals the pipeline successfully held/extended/requested green for"><div class="val" id="m-cleared">0</div><div class="lbl">signals cleared</div></div>
+          <div class="metric" title="Signals the pipeline could not switch safely in time (logged, not forced)"><div class="val" id="m-cannot">0</div><div class="lbl">cannot-clear</div></div>
+          <div class="metric" title="Clean GPS messages processed per second, across all cars"><div class="val" id="m-mps">0</div><div class="lbl">msgs/sec</div></div>
+          <div class="metric" title="Vehicle warnings sent to cars on the ambulance's path"><div class="val" id="m-alerts">0</div><div class="lbl">alerts sent</div></div>
+          <div class="metric" id="m-rejects-tile" title="GPS messages S1 dropped as duplicate/out-of-order or an implausible jump"><div class="val" id="m-rejects">0</div><div class="lbl">rejected (S1)</div></div>
+          <div class="metric" title="Doc success metric: cars alerted that weren't actually on the ambulance's path. Should always be zero -- S4 already gates on this, this is a self-check."><div class="val" id="m-false-alerts">0</div><div class="lbl">false alerts</div></div>
+        </div>
+      </div>
+      <div class="panel" style="max-height: 160px; overflow-y:auto;">
+        <h3>Signals</h3>
+        <div id="signal-list"></div>
+      </div>
+      <div class="panel" style="flex:1; display:flex; flex-direction:column; min-height:0;">
+        <h3 style="display:flex; justify-content:space-between; align-items:center;">
+          Decision / alert log
+          <button id="btn-download-log" style="font-size:11px; padding:3px 8px; text-transform:none; letter-spacing:0; font-weight:400;" title="Saves everything in this log as a text file -- useful as evidence if the live demo has to be cut short">Download log</button>
+        </h3>
+        <div class="log" id="log"></div>
+      </div>
+      <details class="panel" id="honest-framing">
+        <summary style="cursor:pointer; font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted);">About this project / honest framing</summary>
+        <div style="font-size:12px; color:var(--text); line-height:1.6; margin-top:8px;">
+          <p><b>What this is:</b> a streaming pipeline that tracks a simulated ambulance,
+          predicts arrival at each signal, requests fail-safe green clearance, and warns
+          only the simulated vehicles on its path, with measured latency.</p>
+          <p><b>What's not novel:</b> signal preemption already exists in some cities.
+          Driver warnings for approaching emergency vehicles already exist commercially
+          (e.g. HAAS Alert's Safety Cloud). We don't claim to have invented either.</p>
+          <p><b>Our actual contribution:</b> a coordinated, fail-safe, measurable pipeline
+          that handles both from ordinary connected-vehicle data. Whether anyone already
+          combines both in one pipeline is unverified — treat that as a hypothesis, not a
+          fact.</p>
+          <p><b>What's real vs. simulated:</b> the pipeline's decision logic and measured
+          latency are real. The vehicles, signals and their reactions are simulated — we
+          wrote the simulator, so it reacts because we told it to, not because it's
+          connected to real infrastructure.</p>
+          <p><b>Known limitations:</b> ETA is distance ÷ speed with no real traffic-aware
+          routing; all signal/clearance timing parameters are illustrative guesses, not
+          values from real signal or crash data; this has no legal/safety certification for
+          real signal preemption; a real deployment needs actual connected-vehicle data,
+          which we don't have.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const STATE = {
+  signals: {},        // id -> {lat,lng,phase,marker}
+  cars: {},           // id -> {marker, alerted}
+  ambulance: null,    // marker
+  ambulanceRunningAt: null,
+  stoppedTime: 0,
+  lastAmbTick: null,
+};
+
+let map;
+let routeLine;
+async function init() {
+  const layout = await fetch('/api/static-layout').then(r => r.json());
+  const center = layout.route_points[Math.floor(layout.route_points.length/2)];
+  map = L.map('map', { zoomControl: true }).setView(center, 16);
+  // OpenStreetMap standard tiles: no API key required, fine for a low-volume
+  // demo. The design doc flags tile-provider usage limits as a live-demo
+  // risk; this avoids the key-gated CARTO basemaps entirely.
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors', subdomains: 'abc', maxZoom: 19
+  }).addTo(map);
+
+  routeLine = L.polyline(layout.route_points, { color: '#4f8cff', weight: 5, opacity: 0.8 }).addTo(map);
+  // Zoom to fit the selected corridor rather than a fixed zoom level.
+  map.fitBounds(routeLine.getBounds(), { padding: [40, 40] });
+  routeLine.on('click', () => map.fitBounds(routeLine.getBounds(), { padding: [40, 40] }));
+
+  for (const [sid, pos] of Object.entries(layout.signals)) {
+    const icon = L.divIcon({
+      className: '',
+      html: `<div style="width:16px;height:16px;border-radius:4px;background:#888;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#000;">${sid.slice(1)}</div>`,
+      iconSize: [16, 16], iconAnchor: [8, 8],
+    });
+    const marker = L.marker([pos.lat, pos.lng], { icon })
+      .addTo(map)
+      .bindTooltip(`${sid}: unknown`, { permanent: false });
+    STATE.signals[sid] = { lat: pos.lat, lng: pos.lng, marker, phase: 'UNKNOWN', held: false, cannotClear: false };
+  }
+  renderSignalList();
+
+  const ambIcon = L.divIcon({
+    className: '',
+    html: `<div style="width:26px;height:26px;border-radius:50%;background:#e74c3c;border:3px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font-size:14px;">🚑</div>`,
+    iconSize: [26, 26], iconAnchor: [13, 13],
+  });
+  STATE.ambulance = L.marker(center, { icon: ambIcon, zIndexOffset: 1000 })
+    .addTo(map)
+    .bindTooltip('Ambulance', { permanent: false });
+
+  addLegend();
+  applyTheme(localStorage.getItem('gc-theme') || 'dark');
+  connectWS();
+  setInterval(tickTimers, 500);
+}
+
+function connectWS() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    handleMessage(msg);
+  };
+  ws.onclose = () => setTimeout(connectWS, 1000);
+}
+
+function phaseColor(state) {
+  if (state === 'GREEN') return '#2ecc71';
+  if (state === 'YELLOW') return '#f1c40f';
+  return '#e74c3c';
+}
+
+function handleMessage(msg) {
+  const { topic, key, value } = msg;
+  if (topic === 'signal.state') {
+    const s = STATE.signals[key];
+    if (!s) return;
+    s.phase = value.main_approach_state;
+    s.held = value.held;
+    s.greenRemaining = value.green_remaining_s;
+    s.timeToGreen = value.time_to_main_green_s;
+    if (s.phase !== 'RED') s.cannotClear = false; // resolved once it's not stuck red
+    renderSignalMarker(key);
+    renderSignalList();
+  } else if (topic === 'amb.progress') {
+    // move ambulance marker using route_pos_m is non-trivial client side;
+    // instead we rely on amb.clean-derived lat/lng via veh? Simplify: use
+    // the last known amb.raw-ish position carried in progress if present.
+  } else if (topic === 'veh.clean') {
+    // background cars + ambulance clean feed share shape; ambulance has no vehicle_id key
+    // here key is vehicle_id for cars; ambulance clean messages aren't forwarded separately,
+    // so approximate ambulance position using amb.progress route_pos is skipped; instead
+    // we animate cars only, and animate ambulance from a dedicated "amb.raw" style field.
+    upsertCar(key, value);
+  } else if (topic === 'amb.raw' || topic === 'amb.clean') {
+    moveAmbulance(value);
+  } else if (topic === 'signal.commands') {
+    const cls = value.action === 'RELEASE' ? 'tag-release' : value.action === 'CANNOT_CLEAR' ? 'tag-cannot' : 'tag-cmd';
+    logLine(`${key} → ${value.action}${value.eta_s !== undefined ? ' (eta ' + value.eta_s + 's)' : ''}`, cls);
+    const s = STATE.signals[key];
+    if (s) {
+      s.cannotClear = value.action === 'CANNOT_CLEAR';
+      renderSignalMarker(key);
+      renderSignalList();
+    }
+  } else if (topic === 'vehicle.alerts') {
+    const human = value.state === 'ALERTED'
+      ? `warned, ambulance ${value.eta_s ?? '?'}s behind (${value.distance_m}m)`
+      : 'cleared';
+    logLine(`${key} → ${human}`, 'tag-alert');
+    markCarAlert(key, value.state === 'ALERTED');
+  } else if (topic === 'pipeline.metrics') {
+    updateMetrics(value);
+  } else if (topic === 'pipeline.comparison') {
+    handleComparison(value);
+  }
+}
+
+function renderSignalMarker(sid) {
+  const s = STATE.signals[sid];
+  if (!s) return;
+  const el = s.marker.getElement();
+  if (!el) return;
+  const box = el.querySelector('div');
+  if (!box) return;
+  if (s.cannotClear) {
+    box.style.background = '#e67e22';
+    box.style.boxShadow = '0 0 0 2px #fff, 0 0 8px 2px rgba(230,126,34,.8)';
+    box.style.color = '#fff';
+    box.textContent = '!';
+  } else {
+    const color = phaseColor(s.phase);
+    const ring = s.held ? '0 0 0 3px #fff, 0 1px 4px rgba(0,0,0,.4)' : '0 1px 4px rgba(0,0,0,.4)';
+    box.style.background = color;
+    box.style.boxShadow = ring;
+    box.style.color = s.phase === 'YELLOW' ? '#000' : '#fff';
+    box.textContent = sid.slice(1);
+  }
+  const note = s.cannotClear ? 'cannot clear in time' : `${s.phase}${s.held ? ' (held for ambulance)' : ''} · ${countdownText(s)}`;
+  s.marker.setTooltipContent(`${sid}: ${note}`);
+}
+
+function countdownText(s) {
+  if (s.phase === 'GREEN' && s.greenRemaining !== undefined) {
+    return `${Math.max(0, Math.ceil(s.greenRemaining))}s of green left`;
+  }
+  if (s.timeToGreen !== undefined) {
+    return `${Math.max(0, Math.ceil(s.timeToGreen))}s to green`;
+  }
+  return '';
+}
+
+function handleComparison(value) {
+  const statusEl = document.getElementById('compare-status');
+  const btn = document.getElementById('btn-compare');
+  if (value.phase === 'baseline_running') {
+    statusEl.textContent = 'Running baseline leg (corridor off)...';
+    btn.disabled = true;
+  } else if (value.phase === 'baseline_done') {
+    statusEl.textContent = 'Baseline done. Running corridor leg...';
+  } else if (value.phase === 'corridor_running') {
+    statusEl.textContent = 'Running corridor leg (corridor on)...';
+  } else if (value.phase === 'complete') {
+    btn.disabled = false;
+    statusEl.textContent = 'Done — same cars and signal timing both legs.';
+    const b = value.baseline, c = value.corridor;
+    document.getElementById('cmp-baseline-time').textContent = b.travel_time_s + 's';
+    document.getElementById('cmp-corridor-time').textContent = c.travel_time_s + 's';
+    document.getElementById('cmp-baseline-stopped').textContent = b.stopped_time_s + 's';
+    document.getElementById('cmp-corridor-stopped').textContent = c.stopped_time_s + 's';
+    const saved = (b.travel_time_s - c.travel_time_s).toFixed(1);
+    document.getElementById('cmp-saved').textContent = `${saved}s (simulated)`;
+    document.getElementById('compare-result').style.display = '';
+    showImpactHero(b, c, saved);
+  }
+}
+
+function showImpactHero(b, c, savedAbs) {
+  const pct = b.travel_time_s > 0 ? Math.round((savedAbs / b.travel_time_s) * 100) : 0;
+  document.getElementById('impact-hero-big').textContent = `${savedAbs}s faster (${pct}%) with the corridor on`;
+  document.getElementById('impact-hero-sub').textContent =
+    `Same cars, same signal timing, same route -- baseline ${b.travel_time_s}s vs corridor ${c.travel_time_s}s. Simulated, not measured on real traffic.`;
+  document.getElementById('impact-hero').classList.add('show');
+}
+document.getElementById('impact-hero-dismiss').onclick = () => {
+  document.getElementById('impact-hero').classList.remove('show');
+};
+
+const JUMP_THRESHOLD_M = 50; // bigger than any plausible single-tick GPS move
+
+function roughDistM(lat1, lng1, lat2, lng2) {
+  // equirectangular approx -- plenty accurate for "is this a teleport" at city scale
+  const dLat = (lat2 - lat1) * 111320;
+  const dLng = (lng2 - lng1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
+  return Math.sqrt(dLat * dLat + dLng * dLng);
+}
+
+/**
+ * setLatLng, but skips the CSS position transition when the jump is far
+ * larger than any real GPS tick could produce (a route wrap-around, a
+ * Reset, or an off-route snap-back) -- otherwise the marker visibly slides
+ * across the map in a straight line, which reads as "moving randomly"
+ * even though the underlying position is perfectly correct.
+ */
+function setLatLngNoTeleportSlide(marker, lastLatLng, newLat, newLng) {
+  const jump = lastLatLng ? roughDistM(lastLatLng[0], lastLatLng[1], newLat, newLng) : 0;
+  const el = marker.getElement();
+  if (jump > JUMP_THRESHOLD_M && el) {
+    const prevTransition = el.style.transition;
+    el.style.transition = 'none';
+    marker.setLatLng([newLat, newLng]);
+    void el.offsetWidth; // force reflow so the "none" actually applies before re-enabling
+    requestAnimationFrame(() => { el.style.transition = prevTransition; });
+  } else {
+    marker.setLatLng([newLat, newLng]);
+  }
+  return [newLat, newLng];
+}
+
+function moveAmbulance(value) {
+  if (!STATE.ambulance) return;
+  STATE.ambulanceLastLatLng = setLatLngNoTeleportSlide(STATE.ambulance, STATE.ambulanceLastLatLng, value.lat, value.lng);
+  if (STATE.ambulanceRunningAt === null) STATE.ambulanceRunningAt = Date.now();
+  const stopped = value.speed_mps < 1.0;
+  const now = Date.now();
+  if (STATE.lastAmbTick && stopped) {
+    STATE.stoppedTime += (now - STATE.lastAmbTick) / 1000;
+  }
+  STATE.lastAmbTick = now;
+
+  document.getElementById('led-amb').classList.toggle('on', true);
+  document.getElementById('amb-status').textContent = stopped ? 'Ambulance stopped at signal' : 'Ambulance moving';
+  const speedEl = document.getElementById('amb-speed');
+  speedEl.style.display = '';
+  document.getElementById('amb-speed-val').textContent = Math.round(value.speed_mps * 3.6);
+  document.getElementById('btn-start').classList.remove('pulse');
+}
+
+function carIcon(alerted) {
+  const size = alerted ? 12 : 8;
+  const color = alerted ? '#f1c40f' : '#6a7384';
+  const border = alerted ? '#b8860b' : '#454c58';
+  return L.divIcon({
+    className: '',
+    html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};border:1.5px solid ${border};"></div>`,
+    iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+  });
+}
+
+const STRESS_RENDER_CAP = 150; // cars beyond this are simulated but not drawn, to keep the map responsive
+
+function upsertCar(vid, value) {
+  if (vid === 'amb-1') return;
+  let c = STATE.cars[vid];
+  if (!c) {
+    if (Object.keys(STATE.cars).length >= STRESS_RENDER_CAP) return; // over the render cap, skip drawing
+    const marker = L.marker([value.lat, value.lng], { icon: carIcon(false) })
+      .addTo(map)
+      .bindTooltip(vid, { permanent: false });
+    c = STATE.cars[vid] = { marker, alerted: false, lastLatLng: [value.lat, value.lng] };
+    return;
+  }
+  c.lastLatLng = setLatLngNoTeleportSlide(c.marker, c.lastLatLng, value.lat, value.lng);
+}
+
+function markCarAlert(vid, alerted) {
+  const c = STATE.cars[vid];
+  if (!c) return;
+  c.alerted = alerted;
+  c.marker.setIcon(carIcon(alerted));
+}
+
+function clearAllCars() {
+  for (const c of Object.values(STATE.cars)) {
+    map.removeLayer(c.marker);
+  }
+  STATE.cars = {};
+}
+
+const PHASE_LABEL = { GREEN: 'Green', YELLOW: 'Yellow', RED: 'Red', UNKNOWN: 'Unknown' };
+
+function renderSignalList() {
+  const el = document.getElementById('signal-list');
+  el.innerHTML = Object.entries(STATE.signals).map(([sid, s]) => {
+    const color = s.cannotClear ? '#e67e22' : phaseColor(s.phase);
+    const label = s.cannotClear ? 'cannot clear in time' : (s.held ? 'holding for ambulance' : PHASE_LABEL[s.phase] || s.phase);
+    const countdown = s.cannotClear ? '' : countdownText(s);
+    const note = countdown ? `${label} · ${countdown}` : label;
+    return `<div class="signal-row"><span class="sig-name">${sid}</span><span class="sig-status"><span class="dot" style="background:${color}"></span>${note}</span></div>`;
+  }).join('');
+}
+
+function updateMetrics(v) {
+  document.getElementById('m-p50').textContent = v.latency_p50_ms;
+  document.getElementById('m-p95').textContent = v.latency_p95_ms;
+  document.getElementById('m-cleared').textContent = v.signals_cleared_on_time;
+  document.getElementById('m-cannot').textContent = v.cannot_clear_count;
+  document.getElementById('m-mps').textContent = v.messages_per_second;
+  document.getElementById('m-alerts').textContent = v.alerts_total;
+  document.getElementById('m-false-alerts').textContent = v.false_alerts;
+  document.getElementById('m-rejects').textContent = v.rejects_total;
+  const reasons = Object.entries(v.rejects_by_reason || {}).map(([r, n]) => `${r}: ${n}`).join(', ');
+  document.getElementById('m-rejects-tile').title = reasons
+    ? `By reason — ${reasons}`
+    : 'GPS messages S1 dropped as duplicate/out-of-order or an implausible jump';
+}
+
+function renderScenarioBanner() {
+  const chips = [];
+  if (!simRunning) chips.push(['Simulation stopped', 'danger']);
+  if (!corridorOn) chips.push(['Corridor OFF — baseline behaviour', '']);
+  if (feedCut) chips.push(['Ambulance feed CUT — signals releasing', 'danger']);
+  if (offRoute) chips.push(['Ambulance OFF planned route', 'danger']);
+  if (!noiseOn) chips.push(['GPS noise disabled', '']);
+  if (stressOn) chips.push(['STRESS MODE — 2000 cars simulated', '']);
+  document.getElementById('scenario-banner').innerHTML = chips
+    .map(([label, cls]) => `<span class="scenario-chip ${cls}">${label}</span>`)
+    .join('');
+}
+
+function logLine(text, cls) {
+  const log = document.getElementById('log');
+  const div = document.createElement('div');
+  if (cls) div.className = cls;
+  const t = new Date().toLocaleTimeString();
+  div.textContent = `${t}  ${text}`;
+  log.prepend(div);
+  while (log.children.length > 200) log.removeChild(log.lastChild);
+}
+
+function addLegend() {
+  const Legend = L.Control.extend({
+    options: { position: 'bottomleft' },
+    onAdd: function () {
+      const div = L.DomUtil.create('div', 'legend');
+      div.innerHTML = `
+        <h4>Map key</h4>
+        <div class="row"><span class="line" style="background:#4f8cff"></span> Ambulance's planned route</div>
+        <div class="row">🚑 Ambulance</div>
+        <div class="row"><span class="swatch" style="background:#6a7384"></span> Background car</div>
+        <div class="row"><span class="swatch" style="background:#f1c40f"></span> Car warned (on ambulance's path)</div>
+        <div class="row"><span class="swatch" style="background:#2ecc71"></span> Signal: green</div>
+        <div class="row"><span class="swatch" style="background:#f1c40f"></span> Signal: yellow</div>
+        <div class="row"><span class="swatch" style="background:#e74c3c"></span> Signal: red</div>
+        <div class="row"><span class="swatch ring" style="background:#2ecc71"></span> Signal: held/extended for ambulance</div>
+        <div class="row"><span class="swatch" style="background:#e67e22"></span> Signal: cannot clear in time (logged, not forced)</div>
+      `;
+      L.DomEvent.disableClickPropagation(div);
+      return div;
+    },
+  });
+  map.addControl(new Legend());
+}
+
+function tickTimers() {
+  if (STATE.ambulanceRunningAt) {
+    document.getElementById('elapsed').textContent = ((Date.now() - STATE.ambulanceRunningAt) / 1000).toFixed(1) + 's';
+  }
+  document.getElementById('stopped-time').textContent = STATE.stoppedTime.toFixed(1) + 's';
+}
+
+async function post(action) {
+  return fetch(`/api/control/${action}`, { method: 'POST' });
+}
+
+let simRunning = true;
+document.getElementById('btn-sim').onclick = async (e) => {
+  simRunning = !simRunning;
+  await post(simRunning ? 'start_simulation' : 'stop_simulation');
+  e.target.textContent = simRunning ? 'Stop simulation' : 'Start simulation';
+  e.target.classList.toggle('active', simRunning);
+  document.getElementById('led-sim').classList.toggle('on', simRunning);
+  renderScenarioBanner();
+};
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('gc-theme', theme);
+  const btn = document.getElementById('btn-theme');
+  if (btn) btn.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+}
+document.getElementById('btn-theme').onclick = () => {
+  const current = document.documentElement.getAttribute('data-theme') || 'dark';
+  applyTheme(current === 'dark' ? 'light' : 'dark');
+};
+
+document.getElementById('btn-start').onclick = async () => {
+  STATE.ambulanceRunningAt = Date.now();
+  STATE.stoppedTime = 0;
+  STATE.lastAmbTick = null;
+  if (routeLine) map.fitBounds(routeLine.getBounds(), { padding: [40, 40] });
+  await post('start_ambulance');
+};
+document.getElementById('btn-reset').onclick = async () => {
+  STATE.ambulanceRunningAt = null;
+  STATE.stoppedTime = 0;
+  await post('reset_ambulance');
+  document.getElementById('led-amb').classList.remove('on');
+  document.getElementById('amb-status').textContent = 'Ambulance idle — click "Start ambulance"';
+  document.getElementById('amb-speed').style.display = 'none';
+  document.getElementById('btn-start').classList.add('pulse');
+  offRoute = false;
+  document.getElementById('btn-offroute').textContent = 'Send off-route';
+  document.getElementById('btn-offroute').classList.remove('active');
+  renderScenarioBanner();
+};
+let corridorOn = true;
+document.getElementById('btn-corridor').onclick = async (e) => {
+  corridorOn = !corridorOn;
+  await post(corridorOn ? 'corridor_on' : 'corridor_off');
+  e.target.textContent = `Corridor: ${corridorOn ? 'ON' : 'OFF'}`;
+  e.target.classList.toggle('active', corridorOn);
+  renderScenarioBanner();
+};
+let feedCut = false;
+document.getElementById('btn-feed').onclick = async (e) => {
+  feedCut = !feedCut;
+  await post(feedCut ? 'cut_feed' : 'restore_feed');
+  e.target.textContent = feedCut ? 'Restore feed' : 'Cut feed';
+  e.target.classList.toggle('active', feedCut);
+  renderScenarioBanner();
+};
+let offRoute = false;
+document.getElementById('btn-offroute').onclick = async (e) => {
+  offRoute = !offRoute;
+  await post(offRoute ? 'go_off_route' : 'return_to_route');
+  e.target.textContent = offRoute ? 'Return to route' : 'Send off-route';
+  e.target.classList.toggle('active', offRoute);
+  renderScenarioBanner();
+};
+let noiseOn = true;
+document.getElementById('btn-noise').onclick = async (e) => {
+  noiseOn = !noiseOn;
+  await post(noiseOn ? 'noise_on' : 'noise_off');
+  e.target.textContent = `Noise: ${noiseOn ? 'ON' : 'OFF'}`;
+  e.target.classList.toggle('active', noiseOn);
+  renderScenarioBanner();
+};
+let stressOn = false;
+document.getElementById('btn-stress').onclick = async (e) => {
+  stressOn = !stressOn;
+  e.target.disabled = true;
+  const res = await post(stressOn ? 'stress_on' : 'stress_off');
+  const data = await res.json();
+  e.target.disabled = false;
+  e.target.textContent = `Stress mode: ${stressOn ? 'ON' : 'OFF'}`;
+  e.target.classList.toggle('active', stressOn);
+  clearAllCars(); // old markers' vehicle_ids no longer match the new fleet
+  const count = data.flags ? data.flags.car_count : (stressOn ? 2000 : 40);
+  document.getElementById('stress-note').textContent = stressOn
+    ? `Simulating ${count} cars; showing ${STRESS_RENDER_CAP} on the map for performance.`
+    : '';
+  renderScenarioBanner();
+};
+
+document.getElementById('btn-compare').onclick = async (e) => {
+  e.target.disabled = true;
+  document.getElementById('compare-status').textContent = 'Starting...';
+  document.getElementById('compare-result').style.display = 'none';
+  const res = await post('run_comparison');
+  const data = await res.json();
+  if (!data.ok) {
+    document.getElementById('compare-status').textContent = data.error || 'Could not start.';
+    e.target.disabled = false;
+  }
+};
+
+document.getElementById('btn-download-log').onclick = () => {
+  const lines = Array.from(document.getElementById('log').children).map(el => el.textContent).reverse();
+  const header = [
+    'Green Corridor Pipeline -- session log (simulation only, no real infrastructure)',
+    `Downloaded: ${new Date().toString()}`,
+    '',
+  ];
+  const blob = new Blob([header.concat(lines).join('\n')], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `green-corridor-log-${Date.now()}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+function hideIntro() {
+  document.getElementById('intro-overlay').classList.add('hidden');
+}
+document.getElementById('btn-explore').onclick = hideIntro;
+document.getElementById('btn-replay-intro').onclick = () => {
+  document.getElementById('intro-overlay').classList.remove('hidden');
+};
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function waitForFlags(predicate, timeoutMs) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const res = await fetch('/api/flags');
+    const flags = await res.json();
+    if (predicate(flags)) return flags;
+    await sleep(400);
+  }
+  return null;
+}
+
+let demoRunning = false;
+document.getElementById('btn-guided-demo').onclick = async () => {
+  if (demoRunning) return;
+  demoRunning = true;
+  const statusEl = document.getElementById('demo-script-status');
+  const setStatus = (t) => { statusEl.textContent = t; };
+  try {
+    setStatus('Resetting...');
+    document.getElementById('btn-reset').click();
+    await sleep(400);
+
+    setStatus('Starting ambulance run (corridor on)...');
+    if (!corridorOn) document.getElementById('btn-corridor').click();
+    document.getElementById('btn-start').click();
+    hideIntro();
+
+    await waitForFlags((f) => f.ambulance_running === true, 10000);
+    setStatus('Ambulance en route (~3-4 min at real speed) -- watch signals turn green ahead of it...');
+    await waitForFlags((f) => f.ambulance_running === false, 5 * 60 * 1000);
+
+    setStatus('Run complete. Starting baseline vs. corridor replay (sped up, ~20-30s)...');
+    document.getElementById('btn-compare').click();
+    await waitForFlags((f) => f.ambulance_running === true, 10000);
+    await waitForFlags((f) => f.ambulance_running === false, 90000);
+    await sleep(2500); // let the final 'complete' WS message land and render
+
+    setStatus('Demo complete -- see the impact banner above and the metrics panel for details.');
+  } finally {
+    demoRunning = false;
+  }
+};
+
+init();
+</script>
+</body>
+</html>

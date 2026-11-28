@@ -1,0 +1,140 @@
+"""FastAPI gateway: WebSocket fan-out of bus topics + REST controls (doc 8/9)."""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from ..core.bus import Bus
+from ..core.route_data import MAIN_POINTS, SIGNALS_REGISTRY
+from ..sim.simulator import Simulator
+from ..stages.s5_metrics import MetricsState
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+FORWARD_TOPICS = [
+    "amb.clean",
+    "amb.progress",
+    "signal.state",
+    "signal.commands",
+    "vehicle.alerts",
+    "pipeline.metrics",
+    "pipeline.comparison",
+    "veh.clean",
+    "veh.rejects",
+]
+
+
+def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI:
+    app = FastAPI(title="Green Corridor Pipeline")
+    clients: set[WebSocket] = set()
+
+    @app.on_event("startup")
+    async def start_forwarders():
+        for topic in FORWARD_TOPICS:
+            asyncio.create_task(_forward(bus, topic, clients))
+
+    @app.get("/")
+    async def index():
+        return FileResponse(FRONTEND_DIR / "index.html")
+
+    @app.get("/api/static-layout")
+    async def static_layout():
+        return {
+            "route_points": MAIN_POINTS,
+            "signals": {sid: {"lat": c["lat"], "lng": c["lng"]} for sid, c in SIGNALS_REGISTRY.items()},
+        }
+
+    @app.get("/api/flags")
+    async def get_flags():
+        return {**simulator.flags.__dict__, "car_count": simulator._car_count}
+
+    @app.post("/api/control/{action}")
+    async def control(action: str):
+        f = simulator.flags
+        if action == "start_ambulance":
+            f.ambulance_running = True
+            simulator.ambulance.route_pos_m = 0.0
+            simulator.ambulance.stopped_time_s = 0.0
+            # seq is deliberately NOT reset: S1's dedupe state keeps a
+            # per-vehicle last-seen seq for the process lifetime, and a
+            # regression would make every future message look "out of
+            # order" and get silently dropped (see Simulator._reset_run).
+        elif action == "reset_ambulance":
+            f.ambulance_running = False
+            simulator.ambulance.route_pos_m = 0.0
+            simulator.ambulance.off_route_lateral_m = 0.0
+            simulator.ambulance.stopped_time_s = 0.0
+            f.off_route = False
+        elif action == "stop_simulation":
+            f.simulation_running = False
+        elif action == "start_simulation":
+            f.simulation_running = True
+        elif action == "corridor_on":
+            f.corridor_on = True
+        elif action == "corridor_off":
+            f.corridor_on = False
+        elif action == "cut_feed":
+            f.feed_cut = True
+        elif action == "restore_feed":
+            f.feed_cut = False
+        elif action == "go_off_route":
+            f.off_route = True
+        elif action == "return_to_route":
+            f.off_route = False
+        elif action == "noise_on":
+            f.noise_on = True
+        elif action == "noise_off":
+            f.noise_on = False
+        elif action == "stress_on":
+            from ..sim.simulator import N_CARS_STRESS
+
+            f.stress_mode = True
+            simulator.set_car_count(N_CARS_STRESS)
+        elif action == "stress_off":
+            from ..sim.simulator import N_CARS_NORMAL
+
+            f.stress_mode = False
+            simulator.set_car_count(N_CARS_NORMAL)
+        elif action == "run_comparison":
+            if simulator._comparison_running:
+                return {"ok": False, "error": "a comparison run is already in progress"}
+            asyncio.create_task(simulator.run_comparison())
+            return {"ok": True, "started": True}
+        else:
+            return {"ok": False, "error": "unknown action"}
+        return {"ok": True, "flags": {**f.__dict__, "car_count": simulator._car_count}}
+
+    @app.websocket("/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        await websocket.accept()
+        clients.add(websocket)
+        try:
+            await websocket.send_text(json.dumps({"topic": "init", "value": {
+                "route_points": MAIN_POINTS,
+                "signals": {sid: {"lat": c["lat"], "lng": c["lng"]} for sid, c in SIGNALS_REGISTRY.items()},
+            }}))
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            clients.discard(websocket)
+
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+    return app
+
+
+async def _forward(bus: Bus, topic: str, clients: set[WebSocket]) -> None:
+    async for msg in bus.consume(topic):
+        payload = json.dumps({"topic": topic, "key": msg.key, "value": msg.value})
+        dead = []
+        for ws in clients:
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            clients.discard(ws)
