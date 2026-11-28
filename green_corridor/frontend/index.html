@@ -268,6 +268,15 @@ async function init() {
   }).addTo(map);
 
   routeLine = L.polyline(layout.route_points, { color: '#4f8cff', weight: 5, opacity: 0.8 }).addTo(map);
+  for (const boundary of layout.lane_boundaries || []) {
+    L.polyline(boundary.points, {
+      color: boundary.direction === 'main' ? '#e6e9ef' : '#9aa3b2',
+      weight: 1,
+      opacity: 0.65,
+      dashArray: '5 7',
+      interactive: false,
+    }).addTo(map);
+  }
   // Zoom to fit the selected corridor rather than a fixed zoom level.
   map.fitBounds(routeLine.getBounds(), { padding: [40, 40] });
   routeLine.on('click', () => map.fitBounds(routeLine.getBounds(), { padding: [40, 40] }));
@@ -464,7 +473,9 @@ function setLatLngNoTeleportSlide(marker, lastLatLng, newLat, newLng) {
 
 function moveAmbulance(value) {
   if (!STATE.ambulance) return;
-  STATE.ambulanceLastLatLng = setLatLngNoTeleportSlide(STATE.ambulance, STATE.ambulanceLastLatLng, value.lat, value.lng);
+  const lat = value.render_lat ?? value.lat;
+  const lng = value.render_lng ?? value.lng;
+  STATE.ambulanceLastLatLng = setLatLngNoTeleportSlide(STATE.ambulance, STATE.ambulanceLastLatLng, lat, lng);
   if (STATE.ambulanceRunningAt === null) STATE.ambulanceRunningAt = Date.now();
   const stopped = value.speed_mps < 1.0;
   const now = Date.now();
@@ -496,16 +507,18 @@ const STRESS_RENDER_CAP = 150; // cars beyond this are simulated but not drawn, 
 
 function upsertCar(vid, value) {
   if (vid === 'amb-1') return;
+  const lat = value.render_lat ?? value.lat;
+  const lng = value.render_lng ?? value.lng;
   let c = STATE.cars[vid];
   if (!c) {
     if (Object.keys(STATE.cars).length >= STRESS_RENDER_CAP) return; // over the render cap, skip drawing
-    const marker = L.marker([value.lat, value.lng], { icon: carIcon(false) })
+    const marker = L.marker([lat, lng], { icon: carIcon(false) })
       .addTo(map)
       .bindTooltip(vid, { permanent: false });
-    c = STATE.cars[vid] = { marker, alerted: false, lastLatLng: [value.lat, value.lng] };
+    c = STATE.cars[vid] = { marker, alerted: false, lastLatLng: [lat, lng] };
     return;
   }
-  c.lastLatLng = setLatLngNoTeleportSlide(c.marker, c.lastLatLng, value.lat, value.lng);
+  c.lastLatLng = setLatLngNoTeleportSlide(c.marker, c.lastLatLng, lat, lng);
 }
 
 function markCarAlert(vid, alerted) {

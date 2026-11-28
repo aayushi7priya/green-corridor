@@ -4,10 +4,12 @@ from __future__ import annotations
 import time
 import uuid
 
-from ..core.bus import Bus
-from ..core.route_data import SIGNALS_REGISTRY
+from core.bus import Bus
+from core.route_data import SIGNALS_REGISTRY
 
 LOOKAHEAD_WINDOW_S = 25.0
+PREEMPTION_DISTANCE_M = 200.0
+NOMINAL_APPROACH_SPEED_MPS = 50 / 3.6
 GREEN_NEEDED_BEFORE_S = 2.0
 GREEN_NEEDED_AFTER_S = 4.0
 CLEARANCE_S = 5.0
@@ -62,6 +64,7 @@ def decide_one_signal(
 
     dist = entry["distance_m"]
     eta_s = entry["eta_s"]
+    preemption_due = 0 <= dist <= PREEMPTION_DISTANCE_M
 
     if dist < 0:
         if signal_id not in state.passed:
@@ -72,10 +75,13 @@ def decide_one_signal(
         return None
 
     if eta_s is None:
-        # speed too low / ETA unknown: no new requests, existing holds just expire
-        return None
+        if not preemption_due:
+            return None
+        # A stopped ambulance still needs the nearby signal to clear so it
+        # can move again. Estimate the time from its nominal approach speed.
+        eta_s = dist / NOMINAL_APPROACH_SPEED_MPS
 
-    if eta_s > LOOKAHEAD_WINDOW_S:
+    if eta_s > LOOKAHEAD_WINDOW_S and not preemption_due:
         return None
 
     approach_state = (signal_state or {}).get("main_approach_state", "UNKNOWN")
@@ -85,11 +91,15 @@ def decide_one_signal(
     need_green_until = eta_s + GREEN_NEEDED_AFTER_S
 
     if approach_state == "GREEN":
-        if green_remaining >= need_green_until:
+        if preemption_due or green_remaining >= need_green_until:
             action = "HOLD_GREEN"
         else:
             action = "EXTEND_GREEN"
     elif approach_state == "UNKNOWN":
+        action = "REQUEST_GREEN"
+    elif preemption_due:
+        # In this simulator REQUEST_GREEN preempts the remaining phase. Make
+        # that request before the ambulance reaches the 100m approach point.
         action = "REQUEST_GREEN"
     else:
         # YELLOW or RED: can we switch in time?
@@ -103,7 +113,12 @@ def decide_one_signal(
             return None
 
     state.active_action[signal_id] = action
-    return make(action, eta_s=round(eta_s, 2), green_from_ts=int(time.time() * 1000) + int(max(0, time_to_green) * 1000))
+    green_delay_s = 0.0 if preemption_due and action == "REQUEST_GREEN" else max(0, time_to_green)
+    return make(
+        action,
+        eta_s=round(eta_s, 2),
+        green_from_ts=int(time.time() * 1000) + int(green_delay_s * 1000),
+    )
 
 
 async def run_s3(bus: Bus, progress_topic: str, commands_topic: str) -> None:

@@ -14,14 +14,14 @@ import random
 import time
 from dataclasses import dataclass, field
 
-from ..core.bus import Bus
-from ..core.geo import haversine_m, offset_perpendicular
-from ..core.route_data import (
+from core.bus import Bus
+from core.route_data import (
     AMBULANCE_ROUTE_SEGMENTS,
     MAIN_ROUTE,
     MAIN_ZONING,
     OPPOSITE_ROUTE,
     OPPOSITE_ZONING,
+    LANE_CENTERS_M,
     SIDE_ROUTES,
     SIGNALS_REGISTRY,
 )
@@ -62,6 +62,7 @@ class CarState:
     seq: int = 0
     slowed_for_alert: bool = False
     lateral_offset_m: float = 0.0  # ramps out when alerted, "moving aside"
+    lane_index: int = 0
 
 
 MOVE_ASIDE_MAX_M = 3.0
@@ -129,6 +130,7 @@ class Simulator:
                     direction=direction,
                     route_pos_m=route_pos,
                     speed_mps=rng.uniform(20, 50) / 3.6,
+                    lane_index=(i // 2) % len(LANE_CENTERS_M),
                 )
             )
         return cars
@@ -270,12 +272,16 @@ class Simulator:
         queuing back along the road like real traffic.
         """
         for direction in ("main", "opposite"):
-            group = [c for c in self.cars if c.direction == direction]
-            group.sort(key=lambda c: c.route_pos_m, reverse=True)  # front-most first
-            ahead_pos: float | None = None
-            for car in group:
-                self._tick_car(car, dt, ahead_pos)
-                ahead_pos = car.route_pos_m
+            for lane_index in range(len(LANE_CENTERS_M)):
+                group = [
+                    c for c in self.cars
+                    if c.direction == direction and c.lane_index == lane_index
+                ]
+                group.sort(key=lambda c: c.route_pos_m, reverse=True)  # front-most first
+                ahead_pos: float | None = None
+                for car in group:
+                    self._tick_car(car, dt, ahead_pos)
+                    ahead_pos = car.route_pos_m
 
     def _tick_car(self, car: CarState, dt: float, ahead_pos: float | None = None) -> None:
         route = MAIN_ROUTE if car.direction == "main" else OPPOSITE_ROUTE
@@ -302,7 +308,10 @@ class Simulator:
             new_pos = min(new_pos, stop_line)
         car.route_pos_m = new_pos % route.length_m
 
-        target_offset = MOVE_ASIDE_MAX_M if car.slowed_for_alert else 0.0
+        if car.lane_index == 0:
+            target_offset = MOVE_ASIDE_MAX_M if car.slowed_for_alert else 0.0
+        else:
+            target_offset = min(1.0, MOVE_ASIDE_MAX_M) if car.slowed_for_alert else 0.0
         step = MOVE_ASIDE_RATE_MPS * dt
         if car.lateral_offset_m < target_offset:
             car.lateral_offset_m = min(target_offset, car.lateral_offset_m + step)
@@ -345,7 +354,12 @@ class Simulator:
 
     async def _publish_ambulance(self) -> None:
         amb = self.ambulance
-        lat, lng = self._point_at(MAIN_ROUTE, amb.route_pos_m, amb.off_route_lateral_m)
+        lat, lng = self._point_at(
+            MAIN_ROUTE,
+            amb.route_pos_m,
+            LANE_CENTERS_M[0] + amb.off_route_lateral_m,
+        )
+        render_lat, render_lng = lat, lng
         lat, lng = self._apply_noise(lat, lng)
         outcome = self._should_drop_or_duplicate()
         if outcome == "drop":
@@ -355,6 +369,8 @@ class Simulator:
             "seq": amb.seq,
             "lat": lat,
             "lng": lng,
+            "render_lat": render_lat,
+            "render_lng": render_lng,
             "speed_mps": round(amb.speed_mps, 2),
             "heading_deg": round(heading, 1),
             "route_id": "main",
@@ -370,10 +386,9 @@ class Simulator:
     async def _publish_cars(self) -> None:
         for car in self.cars:
             route = MAIN_ROUTE if car.direction == "main" else OPPOSITE_ROUTE
-            lat, lng = route.point_at(car.route_pos_m)
-            if car.lateral_offset_m:
-                heading = route.route_heading_at(car.route_pos_m)
-                lat, lng = offset_perpendicular(lat, lng, heading, car.lateral_offset_m)
+            lane_offset = LANE_CENTERS_M[car.lane_index] + car.lateral_offset_m
+            lat, lng = route.offset_point_at(car.route_pos_m, lane_offset)
+            render_lat, render_lng = lat, lng
             lat, lng = self._apply_noise(lat, lng)
             outcome = self._should_drop_or_duplicate()
             if outcome == "drop":
@@ -385,6 +400,8 @@ class Simulator:
                 "seq": car.seq,
                 "lat": lat,
                 "lng": lng,
+                "render_lat": render_lat,
+                "render_lng": render_lng,
                 "speed_mps": round(car.speed_mps if not car.slowed_for_alert else car.speed_mps * 0.5, 2),
                 "heading_deg": round(heading, 1),
                 "segment_id": segment_id,
@@ -399,6 +416,7 @@ class Simulator:
         for car in self.side_cars:
             route = SIDE_ROUTES[car.side_id]
             lat, lng = route.point_at(car.route_pos_m)
+            render_lat, render_lng = lat, lng
             lat, lng = self._apply_noise(lat, lng)
             outcome = self._should_drop_or_duplicate()
             if outcome == "drop":
@@ -410,6 +428,8 @@ class Simulator:
                 "seq": car.seq,
                 "lat": lat,
                 "lng": lng,
+                "render_lat": render_lat,
+                "render_lng": render_lng,
                 "speed_mps": round(car.speed_mps, 2),
                 "heading_deg": round(heading, 1),
                 # Always this spur's single segment id, never one of the
@@ -426,10 +446,7 @@ class Simulator:
 
     @staticmethod
     def _point_at(route, route_pos_m: float, lateral_offset_m: float) -> tuple[float, float]:
-        lat, lng = route.point_at(route_pos_m)
-        if lateral_offset_m:
-            lng += lateral_offset_m / 111_320.0
-        return lat, lng
+        return route.offset_point_at(route_pos_m, lateral_offset_m)
 
     # ---- baseline vs corridor comparison (doc "Baseline versus corridor
     # comparison on the same route") ----

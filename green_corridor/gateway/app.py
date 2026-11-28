@@ -9,10 +9,15 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..core.bus import Bus
-from ..core.route_data import MAIN_POINTS, SIGNALS_REGISTRY
-from ..sim.simulator import Simulator
-from ..stages.s5_metrics import MetricsState
+from core.bus import Bus
+from core.route_data import (
+    MAIN_POINTS,
+    MAIN_LANE_BOUNDARIES,
+    OPPOSITE_LANE_BOUNDARIES,
+    SIGNALS_REGISTRY,
+)
+from sim.simulator import Simulator
+from stages.s5_metrics import MetricsState
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -46,6 +51,13 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI
     async def static_layout():
         return {
             "route_points": MAIN_POINTS,
+            "lane_boundaries": [
+                {"direction": "main", "points": points}
+                for points in MAIN_LANE_BOUNDARIES
+            ] + [
+                {"direction": "opposite", "points": points}
+                for points in OPPOSITE_LANE_BOUNDARIES
+            ],
             "signals": {sid: {"lat": c["lat"], "lng": c["lng"]} for sid, c in SIGNALS_REGISTRY.items()},
         }
 

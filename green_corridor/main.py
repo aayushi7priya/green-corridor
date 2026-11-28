@@ -14,14 +14,14 @@ import asyncio
 
 import uvicorn
 
-from .core.bus import Bus
-from .gateway.app import create_app
-from .sim.simulator import Simulator
-from .stages.s1_clean import run_s1
-from .stages.s2_progress import run_s2
-from .stages.s3_signal import run_s3, run_s3_failsafe
-from .stages.s4_vehicle import run_s4
-from .stages.s5_metrics import MetricsState, run_s5
+from core.bus import Bus
+from gateway.app import create_app
+from sim.simulator import Simulator
+from stages.s1_clean import run_s1
+from stages.s2_progress import run_s2
+from stages.s3_signal import run_s3, run_s3_failsafe
+from stages.s4_vehicle import run_s4
+from stages.s5_metrics import MetricsState, run_s5
 
 
 async def run_pipeline(bus: Bus, simulator: Simulator, metrics: MetricsState) -> None:

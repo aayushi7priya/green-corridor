@@ -76,6 +76,20 @@ N_SIGNALS = 12
 MAIN_ROUTE = Route(MAIN_POINTS)
 OPPOSITE_ROUTE = Route(list(reversed(MAIN_POINTS)))
 
+LANE_WIDTH_M = 3.5
+LANE_CENTERS_M = (LANE_WIDTH_M / 2, LANE_WIDTH_M * 1.5)
+LANE_BOUNDARIES_M = (0.0, LANE_WIDTH_M, LANE_WIDTH_M * 2)
+
+# Lateral offsets are measured to the right of each direction's travel
+# heading. Reversing the route naturally places opposite traffic on the
+# other side of the road.
+MAIN_LANE_BOUNDARIES = [
+    MAIN_ROUTE.offset_points(offset) for offset in LANE_BOUNDARIES_M
+]
+OPPOSITE_LANE_BOUNDARIES = [
+    OPPOSITE_ROUTE.offset_points(offset) for offset in LANE_BOUNDARIES_M[1:]
+]
+
 
 def _signal_id(i: int) -> str:
     return f"S{i + 1:02d}"
