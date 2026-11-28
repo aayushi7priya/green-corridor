@@ -4,19 +4,66 @@ routing API and baked in here as static reference data, plus 12 signal
 junctions placed along it.
 
 Per the design doc (out of scope: "a real routing engine or live traffic
-prediction"), the pipeline itself does no routing at runtime -- this file is
-just real, honest road geometry for the simulator to drive on, computed
-once offline. All runtime distance/ETA maths in stages/ still is plain
-arithmetic over this fixed polyline.
+prediction"), the pipeline itself does no routing at runtime for distance/ETA
+maths -- all of that in stages/ is still plain arithmetic over a fixed
+polyline. What IS supported is picking which real route that polyline is:
+if a route_config.json (see ROUTE_CONFIG_PATH below) names a source and
+destination, that pair is sent to OSRM once at process startup to fetch its
+real road-following points, which replace the Bengaluru default below. This
+is the same one-time-lookup pattern the Bengaluru route itself was built
+with, just driven by user input instead of hardcoded -- picking a known
+route via an existing routing service, not building or running one.
+Changing the route requires restarting the process (main.py re-execs itself
+after writing a new route_config.json), since this module's globals are
+computed once at import time throughout the codebase.
 """
 from __future__ import annotations
 
+import json
+import ssl
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import certifi
+
 from .geo import CorridorZoning, Route, offset_perpendicular
 
-# Real road-following points (lat, lng), OSRM-routed along actual Bengaluru
-# streets so the ambulance and background cars stay on real roads instead
-# of cutting through buildings on a synthetic straight line.
-MAIN_POINTS: list[tuple[float, float]] = [
+_SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+
+ROUTE_CONFIG_PATH = Path(__file__).resolve().parent.parent / "route_config.json"
+OSRM_URL = "https://router.project-osrm.org/route/v1/driving/{src_lng},{src_lat};{dst_lng},{dst_lat}?overview=full&geometries=geojson"
+
+
+def fetch_osrm_route(src_lat: float, src_lng: float, dst_lat: float, dst_lng: float) -> list[tuple[float, float]]:
+    """Fetch a real road-following polyline between two points from OSRM's
+    public routing API. Raises on any failure -- callers decide the fallback."""
+    url = OSRM_URL.format(src_lng=src_lng, src_lat=src_lat, dst_lng=dst_lng, dst_lat=dst_lat)
+    with urllib.request.urlopen(url, timeout=10, context=_SSL_CONTEXT) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("routes"):
+        raise ValueError(f"OSRM returned no route for ({src_lat},{src_lng}) -> ({dst_lat},{dst_lng})")
+    coords = data["routes"][0]["geometry"]["coordinates"]  # [[lng, lat], ...]
+    return [(lat, lng) for lng, lat in coords]
+
+
+def _load_configured_points() -> list[tuple[float, float]] | None:
+    if not ROUTE_CONFIG_PATH.exists():
+        return None
+    try:
+        cfg = json.loads(ROUTE_CONFIG_PATH.read_text())
+        src, dst = cfg["source"], cfg["destination"]
+        return fetch_osrm_route(src["lat"], src["lng"], dst["lat"], dst["lng"])
+    except (OSError, KeyError, ValueError, urllib.error.URLError) as exc:
+        print(f"[route_data] route_config.json present but failed to load ({exc}); using default Bengaluru route")
+        return None
+
+
+# Real road-following points (lat, lng). Default is OSRM-routed along actual
+# Bengaluru streets (CMH Road -> 100 Feet Road) so the ambulance and
+# background cars stay on real roads instead of cutting through buildings on
+# a synthetic straight line; overridden by route_config.json if present.
+_DEFAULT_MAIN_POINTS: list[tuple[float, float]] = [
     (12.978999, 77.603454),
     (12.978712, 77.604315),
     (12.978345, 77.605438),
@@ -70,6 +117,8 @@ MAIN_POINTS: list[tuple[float, float]] = [
     (12.974663, 77.624656),
     (12.974987, 77.625197),
 ]
+
+MAIN_POINTS: list[tuple[float, float]] = _load_configured_points() or _DEFAULT_MAIN_POINTS
 
 N_SIGNALS = 12
 

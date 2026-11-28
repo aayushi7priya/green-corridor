@@ -7,3 +7,4 @@ env/
 .env
 *.log
 .DS_Store
+green_corridor/route_config.json

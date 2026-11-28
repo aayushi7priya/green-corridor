@@ -174,6 +174,16 @@
         </div>
       </div>
       <div class="panel">
+        <h3>Custom route</h3>
+        <div class="controls" style="margin-bottom:6px;">
+          <button id="btn-pick-source" title="Click this, then click a point on the map to set it as the ambulance's starting point">Pick source</button>
+          <button id="btn-pick-dest" title="Click this, then click a point on the map to set it as the ambulance's destination">Pick destination</button>
+          <button id="btn-set-route" disabled title="Fetches a real road route between the two picked points and restarts the simulation on it">Set route</button>
+          <button id="btn-clear-route" title="Clear the picked points without changing the route">Clear picks</button>
+        </div>
+        <div id="route-pick-status" style="font-size:12px; color:var(--muted);">Click "Pick source" then "Pick destination" on the map.</div>
+      </div>
+      <div class="panel">
         <h3>Baseline vs corridor replay</h3>
         <div class="controls" style="margin-bottom:8px;">
           <button id="btn-compare" title="Runs the same route twice, sped up: once with the corridor off, once on, with the same cars and signal timing">Run baseline vs corridor</button>
@@ -307,6 +317,7 @@ async function init() {
   applyTheme(localStorage.getItem('gc-theme') || 'dark');
   connectWS();
   setInterval(tickTimers, 500);
+  map.on('click', handleMapClickForRoutePick);
 }
 
 function connectWS() {
@@ -790,6 +801,91 @@ document.getElementById('btn-guided-demo').onclick = async () => {
   } finally {
     demoRunning = false;
   }
+};
+
+// ---- Custom route picking ----
+const ROUTE_PICK = { mode: null, source: null, destination: null, sourceMarker: null, destMarker: null };
+
+function routePickIcon(color, label) {
+  return L.divIcon({
+    className: '',
+    html: `<div style="width:20px;height:20px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 1px 6px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:#fff;">${label}</div>`,
+    iconSize: [20, 20], iconAnchor: [10, 10],
+  });
+}
+
+function setRoutePickStatus(text) {
+  document.getElementById('route-pick-status').textContent = text;
+}
+
+function updateSetRouteButton() {
+  document.getElementById('btn-set-route').disabled = !(ROUTE_PICK.source && ROUTE_PICK.destination);
+}
+
+function handleMapClickForRoutePick(ev) {
+  if (!ROUTE_PICK.mode) return;
+  const { lat, lng } = ev.latlng;
+  if (ROUTE_PICK.mode === 'source') {
+    if (ROUTE_PICK.sourceMarker) map.removeLayer(ROUTE_PICK.sourceMarker);
+    ROUTE_PICK.source = { lat, lng };
+    ROUTE_PICK.sourceMarker = L.marker([lat, lng], { icon: routePickIcon('#2ecc71', 'S') }).addTo(map);
+    setRoutePickStatus(`Source set (${lat.toFixed(4)}, ${lng.toFixed(4)}). Pick a destination next.`);
+  } else if (ROUTE_PICK.mode === 'destination') {
+    if (ROUTE_PICK.destMarker) map.removeLayer(ROUTE_PICK.destMarker);
+    ROUTE_PICK.destination = { lat, lng };
+    ROUTE_PICK.destMarker = L.marker([lat, lng], { icon: routePickIcon('#e74c3c', 'D') }).addTo(map);
+    setRoutePickStatus(`Destination set (${lat.toFixed(4)}, ${lng.toFixed(4)}).`);
+  }
+  ROUTE_PICK.mode = null;
+  updateSetRouteButton();
+}
+
+document.getElementById('btn-pick-source').onclick = () => {
+  ROUTE_PICK.mode = 'source';
+  setRoutePickStatus('Click a point on the map to set the source...');
+};
+document.getElementById('btn-pick-dest').onclick = () => {
+  ROUTE_PICK.mode = 'destination';
+  setRoutePickStatus('Click a point on the map to set the destination...');
+};
+document.getElementById('btn-clear-route').onclick = () => {
+  if (ROUTE_PICK.sourceMarker) map.removeLayer(ROUTE_PICK.sourceMarker);
+  if (ROUTE_PICK.destMarker) map.removeLayer(ROUTE_PICK.destMarker);
+  ROUTE_PICK.mode = null;
+  ROUTE_PICK.source = null;
+  ROUTE_PICK.destination = null;
+  ROUTE_PICK.sourceMarker = null;
+  ROUTE_PICK.destMarker = null;
+  updateSetRouteButton();
+  setRoutePickStatus('Click "Pick source" then "Pick destination" on the map.');
+};
+document.getElementById('btn-set-route').onclick = async () => {
+  if (!ROUTE_PICK.source || !ROUTE_PICK.destination) return;
+  const btn = document.getElementById('btn-set-route');
+  btn.disabled = true;
+  setRoutePickStatus('Fetching the real route between those points and restarting the simulation...');
+  try {
+    const res = await fetch('/api/route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: ROUTE_PICK.source, destination: ROUTE_PICK.destination }),
+    });
+    if (!res.ok) throw new Error(`server returned ${res.status}`);
+  } catch (e) {
+    // A connection reset here is expected -- the server restarts itself
+    // mid-response, so a fetch error is not necessarily a real failure.
+  }
+  setRoutePickStatus('Restarting... this page will reload automatically once the server is back.');
+  await sleep(2000);
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await fetch('/api/flags');
+      if (r.ok) { location.reload(); return; }
+    } catch (e) { /* server still restarting */ }
+    await sleep(1000);
+  }
+  setRoutePickStatus('Server did not come back within 30s -- check it manually.');
+  btn.disabled = false;
 };
 
 init();

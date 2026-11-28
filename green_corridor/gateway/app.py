@@ -3,17 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from core.bus import Bus
 from core.route_data import (
     MAIN_POINTS,
     MAIN_LANE_BOUNDARIES,
     OPPOSITE_LANE_BOUNDARIES,
+    ROUTE_CONFIG_PATH,
     SIGNALS_REGISTRY,
 )
 from sim.simulator import Simulator
@@ -32,6 +36,16 @@ FORWARD_TOPICS = [
     "veh.clean",
     "veh.rejects",
 ]
+
+
+class LatLng(BaseModel):
+    lat: float
+    lng: float
+
+
+class RouteChoice(BaseModel):
+    source: LatLng
+    destination: LatLng
 
 
 def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI:
@@ -64,6 +78,26 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI
     @app.get("/api/flags")
     async def get_flags():
         return {**simulator.flags.__dict__, "car_count": simulator._car_count}
+
+    def _restart_process() -> None:
+        # core/route_data.py and everything downstream (sim/simulator.py,
+        # stages/, this file) computes the route as module-level constants
+        # at import time, so picking a new one requires a fresh process --
+        # re-exec in place rather than trying to hot-swap those globals.
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    @app.post("/api/route")
+    async def set_route(choice: RouteChoice, background_tasks: BackgroundTasks):
+        ROUTE_CONFIG_PATH.write_text(
+            json.dumps(
+                {
+                    "source": {"lat": choice.source.lat, "lng": choice.source.lng},
+                    "destination": {"lat": choice.destination.lat, "lng": choice.destination.lng},
+                }
+            )
+        )
+        background_tasks.add_task(_restart_process)
+        return {"ok": True, "restarting": True}
 
     @app.post("/api/control/{action}")
     async def control(action: str):
