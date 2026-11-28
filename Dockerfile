@@ -13,7 +13,9 @@ RUN pip install --no-cache-dir --default-timeout=100 \
     || pip install --no-cache-dir --default-timeout=100 -r green_corridor/requirements.txt
 
 COPY green_corridor/ ./green_corridor/
+COPY docker-entrypoint.sh ./docker-entrypoint.sh
+RUN chmod +x ./docker-entrypoint.sh
 
 ENV PYTHONUNBUFFERED=1
 
-CMD ["python", "-m", "green_corridor.condense_bridge"]
+ENTRYPOINT ["./docker-entrypoint.sh"]
