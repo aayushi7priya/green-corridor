@@ -1,0 +1,8 @@
+.git
+*.pdf
+LICENSE
+.gitignore
+green_corridor/tests
+green_corridor/__pycache__
+green_corridor/**/__pycache__
+.pytest_cache
