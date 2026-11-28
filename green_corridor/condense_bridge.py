@@ -38,10 +38,17 @@ def _env(name: str, default: str | None = None) -> str:
 
 
 def _extract_latlng(payload: dict) -> tuple[float, float] | None:
-    """Best-effort field-name matching -- the simulator's exact schema per
-    simulator type isn't documented, so this tries the common spellings."""
-    lat = payload.get("latitude", payload.get("lat"))
-    lng = payload.get("longitude", payload.get("lng", payload.get("lon")))
+    """Best-effort field-name matching. Condense's Telematics Data Simulator
+    nests coordinates under "location": {"lat": .., "lon": ..}; the docs'
+    own example (flat "latitude"/"longitude") turned out not to match the
+    live simulator output, so both shapes are tried."""
+    location = payload.get("location")
+    if isinstance(location, dict):
+        lat = location.get("lat", location.get("latitude"))
+        lng = location.get("lon", location.get("lng", location.get("longitude")))
+    else:
+        lat = payload.get("latitude", payload.get("lat"))
+        lng = payload.get("longitude", payload.get("lng", payload.get("lon")))
     if lat is None or lng is None:
         return None
     return float(lat), float(lng)
@@ -49,7 +56,8 @@ def _extract_latlng(payload: dict) -> tuple[float, float] | None:
 
 def _extract_device_id(payload: dict) -> str:
     return str(
-        payload.get("deviceId")
+        payload.get("vehicleId")
+        or payload.get("deviceId")
         or payload.get("device_id")
         or payload.get("id")
         or payload.get("vehicle_id")
