@@ -173,6 +173,8 @@ def main() -> None:
     processed = 0
     alerts_sent = 0
     last_metrics_at = time.monotonic()
+    SIGNAL_STATE_INTERVAL_S = 2.0
+    last_signal_state_at = time.monotonic()
 
     print(
         f"[condense_bridge] starting -- ambulance_topic={ambulance_topic} "
@@ -220,6 +222,7 @@ def main() -> None:
                         signal_active_action[sid] = action
                         controller.apply_command(action, eta_s)
                     commands_sent += 1
+                    amb_ts = payload.get("timestamp")
                     producer.send(
                         output_topic,
                         {
@@ -229,6 +232,7 @@ def main() -> None:
                             "ambulance_id": device_id,
                             "distance_m": round(dist_m, 1),
                             "eta_s": round(eta_s, 2) if eta_s is not None else None,
+                            "latency_ms": round((time.time() - amb_ts) * 1000, 1) if amb_ts else None,
                             "ts": time.time(),
                         },
                     )
@@ -243,6 +247,7 @@ def main() -> None:
                     continue
                 alerted_recently[device_id] = now
                 alerts_sent += 1
+                car_ts = payload.get("timestamp")
                 producer.send(
                     output_topic,
                     {
@@ -250,9 +255,27 @@ def main() -> None:
                         "vehicle_id": device_id,
                         "ambulance_id": amb_id,
                         "distance_m": round(distance_m, 1),
+                        "latency_ms": round((time.time() - car_ts) * 1000, 1) if car_ts else None,
                         "ts": time.time(),
                     },
                 )
+
+        if now - last_signal_state_at >= SIGNAL_STATE_INTERVAL_S:
+            for sid, controller in signal_controllers.items():
+                producer.send(
+                    output_topic,
+                    {
+                        "type": "signal_state",
+                        "signal_id": sid,
+                        "phase": controller.phase,
+                        "main_approach_state": controller.main_approach_state,
+                        "green_remaining_s": round(controller.green_remaining_s, 2),
+                        "time_to_main_green_s": round(controller.time_to_main_green_s, 2),
+                        "held": sid in signal_active_action and signal_active_action[sid] == "HOLD_GREEN",
+                        "ts": time.time(),
+                    },
+                )
+            last_signal_state_at = now
 
         if now - last_metrics_at >= metrics_interval_s:
             producer.send(
