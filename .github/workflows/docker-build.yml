@@ -34,3 +34,4 @@ jobs:
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/green-corridor-pipeline:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/green-corridor-pipeline:${{ github.sha }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/green-corridor-pipeline:1.0.0
