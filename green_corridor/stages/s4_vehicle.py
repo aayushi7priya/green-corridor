@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import time
 
-from ..core.bus import Bus
-from ..core.geo import haversine_m, heading_diff
-from ..core.route_data import AMBULANCE_ROUTE_SEGMENTS, MAIN_ROUTE
+from core.bus import Bus
+from core.geo import haversine_m, heading_diff
+from core.route_data import AMBULANCE_ROUTE_SEGMENTS, MAIN_ROUTE
 
 PREFILTER_RADIUS_M = 600.0
 HEADING_TOLERANCE_DEG = 45.0

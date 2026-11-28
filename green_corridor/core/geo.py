@@ -143,6 +143,30 @@ class Route:
         t = (route_pos_m - self._cum[i]) / seg_len
         return (lat1 + t * (lat2 - lat1), lng1 + t * (lng2 - lng1))
 
+    def offset_point_at(self, route_pos_m: float, meters: float) -> tuple[float, float]:
+        """Return a point shifted sideways from the route by `meters`.
+
+        The heading is estimated across a short window so lateral offsets
+        remain smooth at the polyline's closely spaced vertices.
+        """
+        lat, lng = self.point_at(route_pos_m)
+        window_m = 8.0
+        before = self.point_at(route_pos_m - window_m)
+        after = self.point_at(route_pos_m + window_m)
+        if before == after:
+            heading = self.route_heading_at(route_pos_m)
+        else:
+            heading = bearing_deg(*before, *after)
+        return offset_perpendicular(lat, lng, heading, meters)
+
+    def offset_points(self, meters: float, spacing_m: float = 10.0) -> list[tuple[float, float]]:
+        """Sample a laterally offset version of the route for map rendering."""
+        count = max(1, math.ceil(self.length_m / spacing_m))
+        return [
+            self.offset_point_at(self.length_m * i / count, meters)
+            for i in range(count + 1)
+        ]
+
 
 class CorridorZoning:
     """Maps a route position to one of N coarse "zones" bounded by signal

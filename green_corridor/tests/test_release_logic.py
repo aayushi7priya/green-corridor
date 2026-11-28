@@ -44,7 +44,7 @@ def test_hold_green_when_already_green_long_enough():
 
 def test_extend_green_when_green_ends_too_soon():
     state = SignalDecisionState()
-    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 100, "eta_s": 10}])
+    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 300, "eta_s": 10}])
     signal_state = {"main_approach_state": "GREEN", "green_remaining_s": 5, "time_to_main_green_s": 0}
     cmd = decide_one_signal(SID, progress, signal_state, state)
     assert cmd["action"] == "EXTEND_GREEN"
@@ -52,11 +52,57 @@ def test_extend_green_when_green_ends_too_soon():
 
 def test_cannot_clear_when_red_and_no_time_to_switch():
     state = SignalDecisionState()
-    # ETA very small, but a long time remains until main green -> can't switch safely
-    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 20, "eta_s": 3}])
+    # Outside the early preemption zone, a long time remains until green.
+    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 300, "eta_s": 3}])
     signal_state = {"main_approach_state": "RED", "green_remaining_s": 0, "time_to_main_green_s": 50}
     cmd = decide_one_signal(SID, progress, signal_state, state)
     assert cmd["action"] == "CANNOT_CLEAR"
+
+
+def test_red_signal_is_preempted_before_ambulance_reaches_100m():
+    state = SignalDecisionState()
+    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 150, "eta_s": 10.8}])
+    signal_state = {
+        "main_approach_state": "RED",
+        "green_remaining_s": 0,
+        "time_to_main_green_s": 50,
+    }
+
+    cmd = decide_one_signal(SID, progress, signal_state, state)
+
+    assert cmd is not None
+    assert cmd["action"] == "REQUEST_GREEN"
+
+
+def test_nearby_red_signal_is_requested_when_ambulance_eta_is_unknown():
+    state = SignalDecisionState()
+    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 100, "eta_s": None}])
+    signal_state = {
+        "main_approach_state": "RED",
+        "green_remaining_s": 0,
+        "time_to_main_green_s": 50,
+    }
+
+    cmd = decide_one_signal(SID, progress, signal_state, state)
+
+    assert cmd is not None
+    assert cmd["action"] == "REQUEST_GREEN"
+    assert cmd["eta_s"] == round(100 / (50 / 3.6), 2)
+
+
+def test_nearby_green_signal_is_held_even_if_eta_is_unknown():
+    state = SignalDecisionState()
+    progress = _progress(upcoming=[{"signal_id": SID, "distance_m": 100, "eta_s": None}])
+    signal_state = {
+        "main_approach_state": "GREEN",
+        "green_remaining_s": 1,
+        "time_to_main_green_s": 0,
+    }
+
+    cmd = decide_one_signal(SID, progress, signal_state, state)
+
+    assert cmd is not None
+    assert cmd["action"] == "HOLD_GREEN"
 
 
 def test_release_sent_once_ambulance_goes_off_route():

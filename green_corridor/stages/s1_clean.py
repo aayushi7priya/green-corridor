@@ -5,8 +5,8 @@ wrapper around it.
 """
 from __future__ import annotations
 
-from ..core.bus import Bus
-from ..core.geo import haversine_m
+from core.bus import Bus
+from core.geo import haversine_m
 
 MAX_PLAUSIBLE_SPEED_MPS = 40.0
 STALE_AFTER_S = 3.0

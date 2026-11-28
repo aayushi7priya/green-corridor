@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import time
 
-from ..core.bus import Bus
-from ..core.route_data import MAIN_ROUTE, SIGNALS_REGISTRY
+from core.bus import Bus
+from core.route_data import MAIN_ROUTE, SIGNALS_REGISTRY
 
 EMA_ALPHA = 0.4
 OFF_ROUTE_THRESHOLD_M = 40.0

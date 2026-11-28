@@ -5,8 +5,8 @@ import asyncio
 import time
 from collections import deque
 
-from ..core.bus import Bus
-from ..core.route_data import AMBULANCE_ROUTE_SEGMENTS
+from core.bus import Bus
+from core.route_data import AMBULANCE_ROUTE_SEGMENTS
 
 LATENCY_WINDOW = 200
 
