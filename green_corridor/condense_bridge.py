@@ -5,14 +5,31 @@ sit on our fixed Bengaluru route polyline: Condense's Data Simulator emits
 generic fake telematics coordinates, not points along a real road. So this
 bridge uses straight-line distance (core.geo.haversine_m) between the
 ambulance's latest known position and each car, instead of our route-based
-segment logic. It's a deliberately simpler decision rule than S3/S4 in
-stages/, chosen because the input data doesn't support the richer one here.
+segment logic for the vehicle-alert half. It's a deliberately simpler
+decision rule than S4 in stages/, chosen because the input data doesn't
+support the richer one here.
+
+The signal-preemption half (below) DOES use the real route: the ambulance's
+lat/lng is projected onto core.route_data.MAIN_ROUTE to get a route position,
+which is meaningful since our own kafka_producer.py (unlike the generic Data
+Simulator) publishes points that actually sit on that polyline.
+
+This file reimplements a trimmed version of stages/s3_signal.py's decision
+logic rather than importing it: that module (and sim/signal_controller.py's
+siblings) use absolute imports like `from core.bus import Bus`, which only
+resolve when green_corridor/ itself is the sys.path root -- not under this
+file's own invocation (`python -m green_corridor.condense_bridge`, where
+green_corridor is a package and plain `core` doesn't exist). Reimplementing
+the small decision function here avoids depending on that invocation detail
+in a module we don't own.
 
 Flow: consume AMBULANCE_TOPIC (latest position wins) and CARS_TOPIC (one
-message per car per tick) from Kafka, decide which cars are close enough to
-the ambulance to warn, and produce an alert message per hit to OUTPUT_TOPIC.
-Also periodically produces a small metrics message so judges can see live
-throughput in the Condense Messaging tab.
+message per car per tick) from Kafka. Per ambulance update: (1) decide which
+cars are close enough to warn (vehicle_alert), and (2) tick each of the 12
+signals' simulated phase clocks and decide HOLD_GREEN/EXTEND_GREEN/
+REQUEST_GREEN/CANNOT_CLEAR/RELEASE for each one ahead of the ambulance
+(signal_command), applying the command to that signal's own SignalController
+so its state actually changes. Also periodically produces a metrics message.
 
 Run with: python -m green_corridor.condense_bridge
 Required env vars: KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD,
@@ -28,6 +45,47 @@ import time
 from kafka import KafkaConsumer, KafkaProducer
 
 from .core.geo import haversine_m
+from .core.route_data import MAIN_ROUTE, SIGNALS_REGISTRY
+from .sim.signal_controller import SignalController
+
+PREEMPTION_DISTANCE_M = 200.0
+LOOKAHEAD_WINDOW_S = 25.0
+GREEN_NEEDED_AFTER_S = 4.0
+CLEARANCE_S = 5.0
+GREEN_NEEDED_BEFORE_S = 2.0
+NOMINAL_APPROACH_SPEED_MPS = 50 / 3.6
+
+
+def _decide_signal_action(
+    dist_m: float,
+    eta_s: float | None,
+    approach_state: str,
+    green_remaining_s: float,
+    time_to_main_green_s: float,
+) -> str | None:
+    """Trimmed port of stages/s3_signal.py's decide_one_signal core branch --
+    see that module for the fuller version (with command envelopes/TTL) used
+    by the local simulator's pipeline."""
+    if dist_m < 0:
+        return "RELEASE"
+
+    preemption_due = 0 <= dist_m <= PREEMPTION_DISTANCE_M
+    if eta_s is None:
+        if not preemption_due:
+            return None
+        eta_s = dist_m / NOMINAL_APPROACH_SPEED_MPS
+    elif eta_s > LOOKAHEAD_WINDOW_S and not preemption_due:
+        return None
+
+    need_green_until = eta_s + GREEN_NEEDED_AFTER_S
+    if approach_state == "GREEN":
+        if preemption_due or green_remaining_s >= need_green_until:
+            return "HOLD_GREEN"
+        return "EXTEND_GREEN"
+    if approach_state == "UNKNOWN" or preemption_due:
+        return "REQUEST_GREEN"
+    switch_possible = (eta_s - GREEN_NEEDED_BEFORE_S) >= (time_to_main_green_s - CLEARANCE_S)
+    return "REQUEST_GREEN" if switch_possible else "CANNOT_CLEAR"
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -103,6 +161,15 @@ def main() -> None:
     alerted_recently: dict[str, float] = {}  # vehicle_id -> last alert ts, debounce
     ALERT_DEBOUNCE_S = 5.0
 
+    signal_controllers = {
+        sid: SignalController(sid, cfg, seed=hash(sid) % (2**31))
+        for sid, cfg in SIGNALS_REGISTRY.items()
+    }
+    signal_active_action: dict[str, str] = {}
+    signal_passed: set[str] = set()
+    commands_sent = 0
+    last_tick_wall = time.monotonic()
+
     processed = 0
     alerts_sent = 0
     last_metrics_at = time.monotonic()
@@ -110,11 +177,16 @@ def main() -> None:
     print(
         f"[condense_bridge] starting -- ambulance_topic={ambulance_topic} "
         f"cars_topic={cars_topic} output_topic={output_topic} "
-        f"alert_radius_m={alert_radius_m}"
+        f"alert_radius_m={alert_radius_m} signals={len(signal_controllers)}"
     )
 
     for message in consumer:
         now = time.monotonic()
+        dt_s = now - last_tick_wall
+        last_tick_wall = now
+        for controller in signal_controllers.values():
+            controller.tick(dt_s)
+
         payload = message.value if isinstance(message.value, dict) else {}
         latlng = _extract_latlng(payload)
         device_id = _extract_device_id(payload)
@@ -123,6 +195,43 @@ def main() -> None:
         if message.topic == ambulance_topic:
             if latlng is not None:
                 ambulances[device_id] = latlng
+                amb_lat, amb_lng = latlng
+                amb_route_pos_m = MAIN_ROUTE.project(amb_lat, amb_lng).route_pos_m
+                amb_speed_mps = float(payload.get("speed_mps") or 0.0)
+                for sid, cfg in SIGNALS_REGISTRY.items():
+                    dist_m = cfg["route_pos_m"] - amb_route_pos_m
+                    eta_s = dist_m / amb_speed_mps if amb_speed_mps > 1.0 and dist_m >= 0 else None
+                    controller = signal_controllers[sid]
+                    action = _decide_signal_action(
+                        dist_m,
+                        eta_s,
+                        controller.main_approach_state,
+                        controller.green_remaining_s,
+                        controller.time_to_main_green_s,
+                    )
+                    if action is None:
+                        continue
+                    if action == "RELEASE":
+                        if sid not in signal_active_action or sid in signal_passed:
+                            continue
+                        signal_passed.add(sid)
+                        del signal_active_action[sid]
+                    else:
+                        signal_active_action[sid] = action
+                        controller.apply_command(action, eta_s)
+                    commands_sent += 1
+                    producer.send(
+                        output_topic,
+                        {
+                            "type": "signal_command",
+                            "signal_id": sid,
+                            "action": action,
+                            "ambulance_id": device_id,
+                            "distance_m": round(dist_m, 1),
+                            "eta_s": round(eta_s, 2) if eta_s is not None else None,
+                            "ts": time.time(),
+                        },
+                    )
         elif message.topic == cars_topic and latlng is not None:
             car_lat, car_lng = latlng
             for amb_id, (amb_lat, amb_lng) in ambulances.items():
@@ -152,6 +261,7 @@ def main() -> None:
                     "type": "metrics",
                     "messages_processed": processed,
                     "alerts_sent": alerts_sent,
+                    "signal_commands_sent": commands_sent,
                     "known_ambulances": len(ambulances),
                     "ts": time.time(),
                 },
