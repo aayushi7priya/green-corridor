@@ -38,17 +38,20 @@ def _env(name: str, default: str | None = None) -> str:
 
 
 def _extract_latlng(payload: dict) -> tuple[float, float] | None:
-    """Best-effort field-name matching. Condense's Telematics Data Simulator
-    nests coordinates under "location": {"lat": .., "lon": ..}; the docs'
-    own example (flat "latitude"/"longitude") turned out not to match the
-    live simulator output, so both shapes are tried."""
+    """Primary shape is our own kafka_producer.py's {"lat", "lng"} (real
+    road-following positions). Condense's built-in Telematics Data Simulator
+    nests coordinates under "location": {"lat", "lon"} instead, and its docs'
+    own example used flat "latitude"/"longitude" -- all three are tried, but
+    only our own producer's output is geographically meaningful; the generic
+    simulator's coordinates teleport randomly worldwide and were dropped in
+    favor of kafka_producer.py for exactly that reason."""
     location = payload.get("location")
     if isinstance(location, dict):
         lat = location.get("lat", location.get("latitude"))
         lng = location.get("lon", location.get("lng", location.get("longitude")))
     else:
-        lat = payload.get("latitude", payload.get("lat"))
-        lng = payload.get("longitude", payload.get("lng", payload.get("lon")))
+        lat = payload.get("lat", payload.get("latitude"))
+        lng = payload.get("lng", payload.get("lon", payload.get("longitude")))
     if lat is None or lng is None:
         return None
     return float(lat), float(lng)
@@ -56,11 +59,11 @@ def _extract_latlng(payload: dict) -> tuple[float, float] | None:
 
 def _extract_device_id(payload: dict) -> str:
     return str(
-        payload.get("vehicleId")
+        payload.get("vehicle_id")
+        or payload.get("vehicleId")
         or payload.get("deviceId")
         or payload.get("device_id")
         or payload.get("id")
-        or payload.get("vehicle_id")
         or "unknown"
     )
 
