@@ -1,8 +1,7 @@
 # Green Corridor Pipeline
 
-A simulated ambulance green-corridor pipeline, per `Green Corridor Pipeline
-Project Design Document.pdf`. Every vehicle, signal and driver here is
-simulated — nothing controls real infrastructure.
+A simulated ambulance green-corridor pipeline. Every vehicle, signal and
+driver here is simulated — nothing controls real infrastructure.
 
 Two ways to run it:
 
@@ -69,6 +68,15 @@ Then open http://localhost:8000. Use the control buttons to start the
 ambulance, toggle the corridor on/off, cut the ambulance feed (watch signals
 release), send it off-route, toggle stress mode, or run the
 baseline-vs-corridor comparison.
+
+**Picking a custom route:** `POST /api/route` with a `source` and
+`destination` lat/lng writes them to `route_config.json` and restarts the
+process, which re-fetches that route from OSRM on startup in place of the
+default Bengaluru corridor. That file is gitignored on purpose — it's
+generated local state, not source, so a fresh clone always starts from the
+known default route rather than whatever was last picked on someone else's
+machine. Picking a route still works for anyone running the app; it just
+isn't persisted into git.
 
 
 ## Running on Condense
