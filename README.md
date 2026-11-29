@@ -106,16 +106,70 @@ Required env vars (shared across all three): `KAFKA_BOOTSTRAP_SERVERS`,
 ## Project layout
 
 ```
-green_corridor/
-  core/        geo math, route data, the Bus abstraction (local + Kafka)
-  stages/      S1-S5 decision logic — plain functions, no transport code
-  sim/         local simulator + signal controller (the "physics")
-  gateway/     FastAPI app for the local all-in-one dashboard
-  frontend/    the dashboard itself (Leaflet + vanilla JS)
-  tests/       pytest suite for core/ and stages/
-  main.py                 local single-process runner
-  kafka_input_bridge.py   feeds main.py's pipeline from real Kafka
-  kafka_producer.py       Condense app: publishes simulated vehicle GPS
-  condense_bridge.py      Condense app: the decision bridge over Kafka
-  condense_frontend.py    Condense app: dashboard gateway over Kafka
+.
+├── README.md
+├── LICENSE
+├── Dockerfile                      one image, RUN_TARGET picks the Condense app
+├── docker-entrypoint.sh            cd's into green_corridor/, execs RUN_TARGET
+├── .dockerignore
+├── .gitignore
+├── .github/
+│   └── workflows/
+│       └── docker-build.yml        CI: builds + pushes the image to Docker Hub
+├── diagrams/                       architecture SVGs used in this README + the deck
+│   ├── architecture_overview.svg
+│   ├── condense_pipeline.svg
+│   ├── local_vs_condense.svg
+│   └── signal_decision_flow.svg
+└── green_corridor/
+    ├── __init__.py
+    ├── requirements.txt
+    ├── main.py                     local single-process runner (sim + S1-S5 + gateway)
+    ├── kafka_input_bridge.py       feeds main.py's pipeline from a real Kafka topic
+    ├── kafka_producer.py           Condense app: publishes simulated vehicle GPS
+    ├── condense_bridge.py          Condense app: signal + alert decisions over Kafka
+    ├── condense_frontend.py        Condense app: dashboard gateway fed by real Kafka
+    │
+    ├── core/                       pure, transport-agnostic building blocks
+    │   ├── __init__.py
+    │   ├── bus.py                  in-memory pub/sub topic bus (local mode)
+    │   ├── kafka_bus.py            real-Kafka Bus implementation — groundwork, untested, not wired in
+    │   ├── geo.py                  haversine distance, polyline projection, heading math
+    │   └── route_data.py           the Bengaluru corridor polyline + 12 signal positions
+    │
+    ├── stages/                     S1-S5 decision logic — plain functions, no transport code
+    │   ├── __init__.py
+    │   ├── s1_clean.py             dedupe, reorder/stale/GPS-jump filtering
+    │   ├── s2_progress.py          ambulance route progress + ETA
+    │   ├── s3_signal.py            signal decisions (hold/extend/request/cannot-clear) + fail-safe release
+    │   ├── s4_vehicle.py           which nearby cars get a "move over" alert
+    │   └── s5_metrics.py           latency + outcome counters
+    │
+    ├── sim/                        the simulated world (local mode only)
+    │   ├── __init__.py
+    │   ├── simulator.py            ambulance + background cars + 12 signals, GPS noise
+    │   └── signal_controller.py    the signal's own "physics" — phase clock, can refuse a command
+    │
+    ├── gateway/                    FastAPI app for the local all-in-one dashboard
+    │   ├── __init__.py
+    │   └── app.py                  WebSocket fan-out of bus topics + REST controls
+    │
+    ├── frontend/
+    │   └── index.html              the dashboard — Leaflet map, legend, alert/decision log
+    │
+    └── tests/                      pytest suite (45 tests)
+        ├── __init__.py
+        ├── test_geo.py             haversine + route projection math
+        ├── test_eta.py             ETA computation
+        ├── test_s1_clean.py        dedupe/reorder/GPS-jump filtering
+        ├── test_release_logic.py   S3 signal decisions + release/fail-safe
+        ├── test_signal_controller.py   signal phase clock behaviour
+        ├── test_signal_crossing.py     regression: signal detection can't be strided over
+        ├── test_car_following.py   background cars don't rear-end each other
+        ├── test_lanes.py           lane/shoulder geometry
+        ├── test_lateral_offset.py  the "move aside" visual nudge on an alerted car
+        ├── test_side_streets.py    alerts don't fire for cars on a different road
+        ├── test_false_alerts.py    S4's own false-alert self-check stays at zero
+        ├── test_metrics_rejects.py S5 latency/outcome counters
+        └── test_stress_mode.py     100-car stress mode swaps car count correctly
 ```
