@@ -171,7 +171,17 @@ def main() -> None:
     ambulances: dict[str, tuple[float, float]] = {}
     alerted_recently: dict[str, float] = {}  # vehicle_id -> last alert ts, debounce
     currently_alerted: set[str] = set()
+    alerted_since: dict[str, float] = {}  # vehicle_id -> ts it became ALERTED
     ALERT_DEBOUNCE_S = 5.0
+    # kafka_producer.py loops the ambulance and every car around the same
+    # short route forever (no "reaches destination and stops" like the local
+    # simulator has) -- on a short enough loop, a car can stay within
+    # alert_radius_m * 1.5 of the ambulance across laps and never cross the
+    # distance-based clear threshold at all, leaving it ALERTED permanently.
+    # This is a backstop independent of distance: no real "move aside"
+    # warning should still be live this long after it fired -- kept short
+    # since this is a simulated demo corridor, not real traffic.
+    MAX_ALERT_DURATION_S = 5.0
 
     signal_controllers = {
         sid: SignalController(sid, cfg, seed=hash(sid) % (2**31))
@@ -275,13 +285,18 @@ def main() -> None:
             is_within_radius = nearest_distance_m is not None and nearest_distance_m <= alert_radius_m
             # Hysteresis: clear only once well outside the radius, so a car
             # sitting right at the boundary doesn't flicker alerted/cleared.
+            # Or, regardless of distance, once it's been alerted for more
+            # than MAX_ALERT_DURATION_S -- a demo "move aside" warning
+            # shouldn't realistically sit active any longer than that.
             is_clear = nearest_distance_m is not None and nearest_distance_m > alert_radius_m * 1.5
+            timed_out = was_alerted and (now - alerted_since.get(device_id, now)) > MAX_ALERT_DURATION_S
             car_ts = payload.get("timestamp")
 
             if is_within_radius and not was_alerted:
                 last_alert = alerted_recently.get(device_id, 0.0)
                 if now - last_alert >= ALERT_DEBOUNCE_S:
                     alerted_recently[device_id] = now
+                    alerted_since[device_id] = now
                     currently_alerted.add(device_id)
                     alerts_sent += 1
                     producer.send(
@@ -296,8 +311,9 @@ def main() -> None:
                             "ts": time.time(),
                         },
                     )
-            elif was_alerted and is_clear:
+            elif was_alerted and (is_clear or timed_out):
                 currently_alerted.discard(device_id)
+                alerted_since.pop(device_id, None)
                 producer.send(
                     output_topic,
                     {

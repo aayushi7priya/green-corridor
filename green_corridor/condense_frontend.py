@@ -195,6 +195,12 @@ def create_app() -> FastAPI:
     clients: set[WebSocket] = set()
     metrics = LiveMetrics()
     main_loop: asyncio.AbstractEventLoop | None = None
+    # The only locally-meaningful "simulation" state this view has: whether
+    # to keep relaying the real Kafka stream to connected browsers. There's
+    # no local simulator to pause -- the real ambulance/cars/signals keep
+    # moving on Kafka regardless -- but "stop simulation" can still freeze
+    # what this dashboard shows, same as it freezes the local one.
+    state = {"simulation_running": True}
 
     async def broadcast(msg: dict) -> None:
         dead = set()
@@ -223,6 +229,8 @@ def create_app() -> FastAPI:
             auto_offset_reset="latest",
         )
         for message in consumer:
+            if not state["simulation_running"]:
+                continue
             payload = message.value if isinstance(message.value, dict) else {}
             for ws_msg in _translate(message.topic, ambulance_topic, cars_topic, payload, metrics):
                 if main_loop is not None:
@@ -257,7 +265,8 @@ def create_app() -> FastAPI:
 
     @app.get("/api/flags")
     async def get_flags():
-        # Stubbed: there is no local simulator here to report flags for.
+        # Mostly stubbed: there is no local simulator here to report flags
+        # for. simulation_running is the one real exception -- see `state`.
         return {
             "corridor_on": True,
             "ambulance_running": True,
@@ -265,12 +274,18 @@ def create_app() -> FastAPI:
             "off_route": False,
             "noise_on": False,
             "stress_mode": False,
-            "simulation_running": True,
+            "simulation_running": state["simulation_running"],
             "car_count": None,
         }
 
     @app.post("/api/control/{action}")
     async def control_stub(action: str):
+        if action == "stop_simulation":
+            state["simulation_running"] = False
+            return {"ok": True, "flags": {"simulation_running": False}}
+        if action == "start_simulation":
+            state["simulation_running"] = True
+            return {"ok": True, "flags": {"simulation_running": True}}
         # No-op: the ambulance/cars are driven by kafka_producer.py, not by
         # this process -- see module docstring's "Known limitation".
         return {"ok": False, "error": "this live-Kafka view has no local simulator to control"}
