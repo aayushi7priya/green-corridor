@@ -51,6 +51,8 @@ class AmbulanceState:
     stopped_for_red: bool = False
     off_route_lateral_m: float = 0.0
     stopped_time_s: float = 0.0
+    blocked_for_s: float = 0.0
+    overtake_remaining_s: float = 0.0
 
 
 @dataclass
@@ -69,6 +71,22 @@ MOVE_ASIDE_MAX_M = 3.0
 MOVE_ASIDE_RATE_MPS = 1.5
 MIN_FOLLOW_GAP_M = 6.0
 FOLLOW_LOOKAHEAD_M = 60.0
+
+# A car only counts as "moved aside" (and so stops blocking the ambulance)
+# once it's most of the way through its MOVE_ASIDE_MAX_M lateral ramp --
+# requiring the full distance would mean a car that got the alert just a
+# moment too late still counts as blocking right up to the last centimetre.
+MOVE_ASIDE_CLEAR_FRACTION = 0.6
+AMBULANCE_FOLLOW_GAP_M = 10.0
+AMBULANCE_BLOCK_LOOKAHEAD_M = 30.0
+# A real ambulance doesn't sit behind slow traffic forever -- it nudges into
+# the opposite lane/shoulder to get past once it's clear a car genuinely
+# isn't moving aside. Without this, matching a blocking car's exact speed
+# locks the two together at a constant gap indefinitely (the gap never
+# grows, so it's never "not blocking" again), which starved the baseline
+# leg of a comparison run into timing out at max_sim_s rather than finishing.
+AMBULANCE_OVERTAKE_AFTER_S = 3.0
+AMBULANCE_OVERTAKE_DURATION_S = 3.0
 
 
 @dataclass
@@ -258,6 +276,25 @@ class Simulator:
             return self.signals[sid], spos
         return None, None
 
+    def _nearest_blocking_car(self, route_pos_m: float) -> CarState | None:
+        """The nearest "main" direction car ahead, within range, that hasn't
+        moved aside (enough) yet -- i.e. still physically in the ambulance's
+        way. Doc 7.4's whole point is that an alerted car gets out of the
+        way *before* the ambulance arrives; this is what makes that alert
+        actually matter physically, instead of only existing as a message."""
+        best: CarState | None = None
+        for car in self.cars:
+            if car.direction != "main":
+                continue
+            gap = car.route_pos_m - route_pos_m
+            if not (0 < gap <= AMBULANCE_BLOCK_LOOKAHEAD_M):
+                continue
+            if car.lateral_offset_m >= MOVE_ASIDE_MAX_M * MOVE_ASIDE_CLEAR_FRACTION:
+                continue  # moved aside enough to no longer be in the way
+            if best is None or car.route_pos_m < best.route_pos_m:
+                best = car
+        return best
+
     def _tick_ambulance(self, dt: float) -> None:
         amb = self.ambulance
         ctrl, spos = self._signal_blocking(amb.route_pos_m, max(amb.speed_mps, AMBULANCE_SPEED_MPS), dt)
@@ -273,7 +310,43 @@ class Simulator:
         amb.stopped_for_red = must_stop
         if must_stop:
             amb.stopped_time_s += dt
+
+        # A car still in the way caps the ambulance's speed to that car's own
+        # pace (a slow-down, not a hard stop like a red signal) and, as a
+        # safety backstop, also clamps position so it can never be out-run
+        # in a single tick regardless of the speed ramp's lag. But matching
+        # a car's exact speed forever means the gap between them never
+        # grows -- so once it's spent too long slowed down (whether by one
+        # car the whole time or several in a row), it overtakes: a cooldown
+        # window where no car counts as blocking, simulating nudging past
+        # via the opposite lane/shoulder. Tracked by total time slowed, not
+        # by matching the same car's id, with decay rather than a hard reset
+        # on a momentary gap -- the gap to a car at a near-matched speed
+        # flickers in and out of range tick to tick as the speed ramp
+        # converges, and resetting on that flicker meant the count could
+        # never reach the overtake threshold at all.
+        if amb.overtake_remaining_s > 0:
+            amb.overtake_remaining_s = max(0.0, amb.overtake_remaining_s - dt)
+            blocking_car = None
+        else:
+            blocking_car = self._nearest_blocking_car(amb.route_pos_m)
+            if blocking_car is not None:
+                amb.blocked_for_s += dt
+            else:
+                amb.blocked_for_s = max(0.0, amb.blocked_for_s - dt)
+            if amb.blocked_for_s >= AMBULANCE_OVERTAKE_AFTER_S:
+                amb.overtake_remaining_s = AMBULANCE_OVERTAKE_DURATION_S
+                amb.blocked_for_s = 0.0
+                blocking_car = None
+
+        car_speed_cap = blocking_car.speed_mps if blocking_car is not None else None
+        if blocking_car is not None:
+            car_stop_line = max(amb.route_pos_m, blocking_car.route_pos_m - AMBULANCE_FOLLOW_GAP_M)
+            stop_line = car_stop_line if stop_line is None else min(stop_line, car_stop_line)
+
         target_speed = 0.0 if must_stop else AMBULANCE_SPEED_MPS
+        if car_speed_cap is not None:
+            target_speed = min(target_speed, car_speed_cap)
         amb.speed_mps += (target_speed - amb.speed_mps) * min(1.0, dt * 0.8)
         if not self.flags.off_route:
             new_pos = amb.route_pos_m + amb.speed_mps * dt
@@ -529,6 +602,14 @@ class Simulator:
         self._comparison_running = True
         prev_sim_running = self.flags.simulation_running
         self.flags.simulation_running = True
+        # A comparison needs deterministic, instantly-resettable control over
+        # the ambulance's position to run two timed legs back-to-back in
+        # seconds -- fundamentally incompatible with "a real ambulance is
+        # actually driving somewhere right now" when Kafka-fed. Fall back to
+        # local physics just for this run's duration, then restore whatever
+        # feed mode was active.
+        prev_external_feed = self.external_feed
+        self.external_feed = False
         try:
             seed = int(time.time())
             baseline = await self._run_one_leg(corridor_on=False, seed=seed)
@@ -542,4 +623,5 @@ class Simulator:
         finally:
             self._comparison_running = False
             self.flags.simulation_running = prev_sim_running
+            self.external_feed = prev_external_feed
             self._reset_run(corridor_on=True, seed=None)

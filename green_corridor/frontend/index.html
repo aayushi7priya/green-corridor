@@ -274,8 +274,23 @@ const BASE_PATH = window.location.pathname.replace(/\/$/, '');
 
 let map;
 let routeLine;
+// These buttons only ever touch the Simulator's own locally-generated
+// ambulance/cars, which don't exist when Kafka-fed (INPUT_SOURCE=kafka):
+// the real ambulance/cars come from kafka_input_bridge.py instead, and
+// these flags have nothing to act on. Hiding them rather than leaving
+// them clickable-but-silently-ignored, which was confusing to click.
+const EXTERNAL_FEED_NOOP_BTN_IDS = ['btn-start', 'btn-reset', 'btn-offroute', 'btn-noise', 'btn-feed'];
+function applyExternalFeedUI(externalFeed) {
+  if (!externalFeed) return;
+  for (const id of EXTERNAL_FEED_NOOP_BTN_IDS) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  }
+}
+
 async function init() {
   const layout = await fetch(`${BASE_PATH}/api/static-layout`).then(r => r.json());
+  applyExternalFeedUI(layout.external_feed);
   const center = layout.route_points[Math.floor(layout.route_points.length/2)];
   map = L.map('map', { zoomControl: true }).setView(center, 16);
   // OpenStreetMap standard tiles: no API key required, fine for a low-volume

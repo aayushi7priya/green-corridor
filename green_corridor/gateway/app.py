@@ -73,6 +73,7 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState, external_f
                 for points in OPPOSITE_LANE_BOUNDARIES
             ],
             "signals": {sid: {"lat": c["lat"], "lng": c["lng"]} for sid, c in SIGNALS_REGISTRY.items()},
+            "external_feed": external_feed,
         }
 
     @app.get("/api/flags")
@@ -86,19 +87,19 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState, external_f
         # re-exec in place rather than trying to hot-swap those globals.
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
-    def _publish_route_to_kafka(choice: RouteChoice) -> None:
+    def _publish_control_to_kafka(payload: dict) -> None:
         """When the dashboard is Kafka-fed, this process's own ambulance/car
-        positions are only ever a rendering concern -- the real ambulance is
+        state is only ever a rendering concern -- the real ambulance is
         driven by the Condense-hosted kafka_producer.py, which has no way
-        to see a locally-written route_config.json (different machine,
-        different container). Publishing the same choice to
-        ROUTE_CONTROL_TOPIC is what actually steers it -- see
-        kafka_producer.py's module docstring for the other end of this."""
+        to see a local control-button click (different machine, different
+        container). Publishing to ROUTE_CONTROL_TOPIC is what actually
+        reaches it -- see kafka_producer.py's module docstring, which
+        despite the env var's name now carries other commands too."""
         from kafka import KafkaProducer
 
         control_topic = os.environ.get("ROUTE_CONTROL_TOPIC")
         if not control_topic:
-            print("[gateway] ROUTE_CONTROL_TOPIC not set -- route picker only affects local rendering, not the real Kafka-driven ambulance")
+            print(f"[gateway] ROUTE_CONTROL_TOPIC not set -- {payload.get('cmd')} only affects local rendering, not the real Kafka-driven ambulance")
             return
         producer = KafkaProducer(
             bootstrap_servers=os.environ["KAFKA_BOOTSTRAP_SERVERS"],
@@ -109,16 +110,22 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState, external_f
             value_serializer=lambda v: json.dumps(v).encode("utf-8"),
         )
         try:
-            producer.send(
-                control_topic,
-                {
-                    "source": {"lat": choice.source.lat, "lng": choice.source.lng},
-                    "destination": {"lat": choice.destination.lat, "lng": choice.destination.lng},
-                },
-            )
+            producer.send(control_topic, payload)
             producer.flush(timeout=5)
         finally:
             producer.close()
+
+    def _publish_route_to_kafka(choice: RouteChoice) -> None:
+        _publish_control_to_kafka(
+            {
+                "cmd": "set_route",
+                "source": {"lat": choice.source.lat, "lng": choice.source.lng},
+                "destination": {"lat": choice.destination.lat, "lng": choice.destination.lng},
+            }
+        )
+
+    def _publish_car_count_to_kafka(n: int) -> None:
+        _publish_control_to_kafka({"cmd": "set_car_count", "n": n})
 
     @app.post("/api/route")
     async def set_route(choice: RouteChoice, background_tasks: BackgroundTasks):
@@ -176,15 +183,19 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState, external_f
         elif action == "noise_off":
             f.noise_on = False
         elif action == "stress_on":
-            from ..sim.simulator import N_CARS_STRESS
+            from sim.simulator import N_CARS_STRESS
 
             f.stress_mode = True
             simulator.set_car_count(N_CARS_STRESS)
+            if external_feed:
+                await asyncio.to_thread(_publish_car_count_to_kafka, N_CARS_STRESS)
         elif action == "stress_off":
-            from ..sim.simulator import N_CARS_NORMAL
+            from sim.simulator import N_CARS_NORMAL
 
             f.stress_mode = False
             simulator.set_car_count(N_CARS_NORMAL)
+            if external_feed:
+                await asyncio.to_thread(_publish_car_count_to_kafka, N_CARS_NORMAL)
         elif action == "run_comparison":
             if simulator._comparison_running:
                 return {"ok": False, "error": "a comparison run is already in progress"}

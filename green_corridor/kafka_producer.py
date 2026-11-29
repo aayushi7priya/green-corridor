@@ -119,11 +119,21 @@ class _RouteState:
                 step_fn(car)
             return list(self.cars)
 
+    def set_car_count(self, n: int) -> None:
+        with self._lock:
+            self._n_cars = n
+            self.cars = _make_cars(n, self.main_route, self.opposite_route)
+
 
 def _run_route_control(state: _RouteState, control_topic: str, bootstrap: str, username: str, password: str) -> None:
+    """Despite the name, this is a general remote-control channel, not just
+    for routes -- see the "cmd" dispatch below. Kept as one topic/thread
+    rather than one per control, mirroring how this is really just a stand-
+    in for the local dashboard's control buttons, which also all go through
+    one /api/control/{action} endpoint."""
     consumer = KafkaConsumer(
         control_topic,
-        # Only ever care about the latest route choice, and never want to
+        # Only ever care about the latest command, and never want to
         # replay old ones on a restart -- "latest" plus a throwaway unique
         # group_id (see condense_bridge.py's group_id comment for why).
         group_id=f"{username}_kafka_producer_route_control_{uuid.uuid4().hex[:8]}",
@@ -138,11 +148,29 @@ def _run_route_control(state: _RouteState, control_topic: str, bootstrap: str, u
     print(f"[kafka_producer] route control: listening on {control_topic}")
     for message in consumer:
         payload = message.value if isinstance(message.value, dict) else {}
+        cmd = payload.get("cmd")
+        if cmd is None and "source" in payload and "destination" in payload:
+            cmd = "set_route"  # the original message shape, before "cmd" existed
+
+        if cmd == "set_car_count":
+            try:
+                n = int(payload["n"])
+            except (KeyError, TypeError, ValueError) as exc:
+                print(f"[kafka_producer] route control: ignoring bad set_car_count message ({exc})")
+                continue
+            state.set_car_count(n)
+            print(f"[kafka_producer] route control: car count set to {n}")
+            continue
+
+        if cmd != "set_route":
+            print(f"[kafka_producer] route control: ignoring unknown cmd {cmd!r}")
+            continue
+
         try:
             src, dst = payload["source"], payload["destination"]
             points = fetch_osrm_route(src["lat"], src["lng"], dst["lat"], dst["lng"])
         except (KeyError, ValueError, OSError) as exc:
-            print(f"[kafka_producer] route control: ignoring bad message ({exc})")
+            print(f"[kafka_producer] route control: ignoring bad set_route message ({exc})")
             continue
         new_main = Route(points)
         new_opposite = Route(list(reversed(points)))

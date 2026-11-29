@@ -52,7 +52,7 @@ async def run_pipeline(bus: Bus, simulator: Simulator, metrics: MetricsState, ex
         run_s5(bus, "pipeline.metrics", metrics),
     ]
     if external_feed:
-        tasks.append(run_kafka_input_bridge(bus))
+        tasks.append(run_kafka_input_bridge(bus, simulator))
     await asyncio.gather(*tasks)
 
 

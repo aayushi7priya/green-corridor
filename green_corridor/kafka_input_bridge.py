@@ -108,10 +108,22 @@ def _to_bus_message(vehicle_id: str, payload: dict, seq: int, route, zoning) -> 
     }
 
 
-async def run_kafka_input_bridge(bus: Bus) -> None:
+async def run_kafka_input_bridge(bus: Bus, simulator) -> None:
     """Consumes real ambulance/car GPS from Kafka and republishes it onto
     the local Bus's amb.raw/veh.raw topics. Runs forever; intended to be
-    started as a background asyncio task alongside the rest of the pipeline."""
+    started as a background asyncio task alongside the rest of the pipeline.
+
+    Checks simulator.flags.simulation_running on every message: "stop
+    simulation" is meant to freeze the whole dashboard, and without this
+    check it would freeze everything *except* the ambulance/cars, since
+    those come from this independent feed rather than Simulator._tick().
+
+    Also checks simulator.external_feed: a comparison run temporarily
+    flips that to False so it can drive the ambulance/cars itself with
+    local, resettable physics (see Simulator.run_comparison) -- without
+    pausing here too, this would keep publishing real Kafka positions onto
+    the same amb.raw/veh.raw topics at the same time, interleaving with
+    and corrupting the comparison's own simulated run."""
     bootstrap = _env("KAFKA_BOOTSTRAP_SERVERS")
     username = _env("KAFKA_USERNAME")
     password = _env("KAFKA_PASSWORD")
@@ -143,6 +155,8 @@ async def run_kafka_input_bridge(bus: Bus) -> None:
             f"cars_topic={cars_topic} -- feeding local pipeline's amb.raw/veh.raw"
         )
         for message in consumer:
+            if not simulator.flags.simulation_running or not simulator.external_feed:
+                continue
             payload = message.value if isinstance(message.value, dict) else {}
             vehicle_id = str(payload.get("vehicle_id", "unknown"))
 
