@@ -8,7 +8,11 @@ from core.bus import Bus
 from core.route_data import SIGNALS_REGISTRY
 
 LOOKAHEAD_WINDOW_S = 25.0
-PREEMPTION_DISTANCE_M = 200.0
+# At the ambulance's ~50 km/h nominal speed, 200m was only ~14s of lead
+# time -- barely enough for yellow+all-red clearance (5s) alone, with no
+# margin if the signal had just started a long phase. 400m gives ~29s,
+# comfortably inside LOOKAHEAD_WINDOW_S.
+PREEMPTION_DISTANCE_M = 400.0
 NOMINAL_APPROACH_SPEED_MPS = 50 / 3.6
 GREEN_NEEDED_BEFORE_S = 2.0
 GREEN_NEEDED_AFTER_S = 4.0

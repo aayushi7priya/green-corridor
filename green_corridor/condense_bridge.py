@@ -49,7 +49,11 @@ from .core.geo import haversine_m
 from .core.route_data import MAIN_ROUTE, SIGNALS_REGISTRY
 from .sim.signal_controller import SignalController
 
-PREEMPTION_DISTANCE_M = 200.0
+# At the ambulance's ~50 km/h nominal speed, 200m was only ~14s of lead
+# time -- barely enough for yellow+all-red clearance (5s) alone, with no
+# margin if the signal had just started a long phase. 400m gives ~29s,
+# comfortably inside LOOKAHEAD_WINDOW_S.
+PREEMPTION_DISTANCE_M = 400.0
 LOOKAHEAD_WINDOW_S = 25.0
 GREEN_NEEDED_AFTER_S = 4.0
 CLEARANCE_S = 5.0
