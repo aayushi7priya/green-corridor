@@ -48,7 +48,7 @@ class RouteChoice(BaseModel):
     destination: LatLng
 
 
-def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI:
+def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState, external_feed: bool = False) -> FastAPI:
     app = FastAPI(title="Green Corridor Pipeline")
     clients: set[WebSocket] = set()
 
@@ -86,6 +86,40 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI
         # re-exec in place rather than trying to hot-swap those globals.
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
+    def _publish_route_to_kafka(choice: RouteChoice) -> None:
+        """When the dashboard is Kafka-fed, this process's own ambulance/car
+        positions are only ever a rendering concern -- the real ambulance is
+        driven by the Condense-hosted kafka_producer.py, which has no way
+        to see a locally-written route_config.json (different machine,
+        different container). Publishing the same choice to
+        ROUTE_CONTROL_TOPIC is what actually steers it -- see
+        kafka_producer.py's module docstring for the other end of this."""
+        from kafka import KafkaProducer
+
+        control_topic = os.environ.get("ROUTE_CONTROL_TOPIC")
+        if not control_topic:
+            print("[gateway] ROUTE_CONTROL_TOPIC not set -- route picker only affects local rendering, not the real Kafka-driven ambulance")
+            return
+        producer = KafkaProducer(
+            bootstrap_servers=os.environ["KAFKA_BOOTSTRAP_SERVERS"],
+            security_protocol="SASL_PLAINTEXT",
+            sasl_mechanism="SCRAM-SHA-512",
+            sasl_plain_username=os.environ["KAFKA_USERNAME"],
+            sasl_plain_password=os.environ["KAFKA_PASSWORD"],
+            value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+        )
+        try:
+            producer.send(
+                control_topic,
+                {
+                    "source": {"lat": choice.source.lat, "lng": choice.source.lng},
+                    "destination": {"lat": choice.destination.lat, "lng": choice.destination.lng},
+                },
+            )
+            producer.flush(timeout=5)
+        finally:
+            producer.close()
+
     @app.post("/api/route")
     async def set_route(choice: RouteChoice, background_tasks: BackgroundTasks):
         ROUTE_CONFIG_PATH.write_text(
@@ -96,6 +130,11 @@ def create_app(bus: Bus, simulator: Simulator, metrics: MetricsState) -> FastAPI
                 }
             )
         )
+        if external_feed:
+            # Do this before the restart, not as a background task after --
+            # the process is about to re-exec itself, so anything queued for
+            # "later" on this process never gets a chance to run.
+            await asyncio.to_thread(_publish_route_to_kafka, choice)
         background_tasks.add_task(_restart_process)
         return {"ok": True, "restarting": True}
 

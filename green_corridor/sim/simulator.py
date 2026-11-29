@@ -89,8 +89,16 @@ class SideCarState:
 
 
 class Simulator:
-    def __init__(self, bus: Bus):
+    def __init__(self, bus: Bus, external_feed: bool = False):
         self.bus = bus
+        # When True, the ambulance/main-carriageway cars are not simulated
+        # in-process at all -- a KafkaInputBridge (see kafka_input_bridge.py)
+        # publishes amb.raw/veh.raw instead, sourced from a real Kafka topic,
+        # and this just stops double-publishing a second, fake set of
+        # positions on top of it. Signals and side-street cars still run
+        # locally either way -- the pipeline's signal-preemption physics
+        # isn't something Kafka is publishing, only vehicle GPS is.
+        self.external_feed = external_feed
         self.flags = ScenarioFlags()
         self.signals: dict[str, SignalController] = self._make_signals()
         self.ambulance = AmbulanceState()
@@ -206,14 +214,17 @@ class Simulator:
             ctrl.tick(dt)
             await self.bus.publish("signal.state", ctrl.signal_id, ctrl.state_message())
 
-        if self.flags.ambulance_running and not self.flags.feed_cut:
-            self._tick_ambulance(dt)
-            await self._publish_ambulance()
+        if not self.external_feed:
+            if self.flags.ambulance_running and not self.flags.feed_cut:
+                self._tick_ambulance(dt)
+                await self._publish_ambulance()
 
-        self._tick_cars(dt)
+            self._tick_cars(dt)
+            if not self.flags.feed_cut:
+                await self._publish_cars()
+
         self._tick_side_cars(dt)
         if not self.flags.feed_cut:
-            await self._publish_cars()
             await self._publish_side_cars()
 
     @staticmethod
