@@ -51,15 +51,15 @@ def decide_one_signal(
 
     if not progress.get("on_route", True):
         if signal_id in state.active_action:
-            del state.active_action[signal_id]
-            return make("RELEASE")
+            prior_action = state.active_action.pop(signal_id)
+            return make("RELEASE", cleared=prior_action != "CANNOT_CLEAR")
         return None
 
     if entry is None:
         if signal_id in state.active_action and signal_id not in state.passed:
             state.passed.add(signal_id)
-            del state.active_action[signal_id]
-            return make("RELEASE")
+            prior_action = state.active_action.pop(signal_id)
+            return make("RELEASE", cleared=prior_action != "CANNOT_CLEAR")
         return None
 
     dist = entry["distance_m"]
@@ -70,8 +70,8 @@ def decide_one_signal(
         if signal_id not in state.passed:
             state.passed.add(signal_id)
             if signal_id in state.active_action:
-                del state.active_action[signal_id]
-                return make("RELEASE")
+                prior_action = state.active_action.pop(signal_id)
+                return make("RELEASE", cleared=prior_action != "CANNOT_CLEAR")
         return None
 
     if eta_s is None:

@@ -69,9 +69,15 @@ async def run_s5(bus: Bus, metrics_topic: str, metrics: MetricsState) -> None:
         async for msg in bus.consume("signal.commands"):
             metrics.commands_total += 1
             metrics._window_count += 1
-            if msg.value.get("action") == "CANNOT_CLEAR":
+            action = msg.value.get("action")
+            if action == "CANNOT_CLEAR":
                 metrics.cannot_clear_count += 1
-            elif msg.value.get("action") in ("HOLD_GREEN", "EXTEND_GREEN", "REQUEST_GREEN"):
+            elif action == "RELEASE" and msg.value.get("cleared"):
+                # Counted once per signal, when it releases having actually
+                # held/gotten a green -- not once per HOLD_GREEN/EXTEND_GREEN
+                # keep-alive message sent on every tick the ambulance
+                # approaches it (that inflated this metric well past the
+                # number of signals that exist).
                 metrics.signals_cleared_on_time += 1
             amb_src_ts = msg.value.get("amb_src_ts")
             if amb_src_ts:

@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 
 from kafka import KafkaConsumer, KafkaProducer
 
@@ -147,7 +148,13 @@ def main() -> None:
     consumer = KafkaConsumer(
         ambulance_topic,
         cars_topic,
-        group_id=f"{username}_condense_bridge",
+        # Unique per process start (not a fixed name) so two running copies
+        # -- an old deployment still shutting down, a local debug run, a
+        # redeploy -- never land in the same consumer group and silently
+        # split partitions between them. We always want the latest data
+        # anyway (auto_offset_reset="latest"), so there's no resume state
+        # worth sharing across restarts that this would give up.
+        group_id=f"{username}_condense_bridge_{uuid.uuid4().hex[:8]}",
         value_deserializer=lambda v: json.loads(v.decode("utf-8")),
         auto_offset_reset="latest",
         **common_kwargs,
@@ -159,6 +166,7 @@ def main() -> None:
 
     ambulances: dict[str, tuple[float, float]] = {}
     alerted_recently: dict[str, float] = {}  # vehicle_id -> last alert ts, debounce
+    currently_alerted: set[str] = set()
     ALERT_DEBOUNCE_S = 5.0
 
     signal_controllers = {
@@ -213,11 +221,17 @@ def main() -> None:
                     )
                     if action is None:
                         continue
+                    cleared: bool | None = None
                     if action == "RELEASE":
                         if sid not in signal_active_action or sid in signal_passed:
                             continue
                         signal_passed.add(sid)
-                        del signal_active_action[sid]
+                        prior_action = signal_active_action.pop(sid)
+                        # Counted once per signal release, not once per
+                        # HOLD_GREEN/EXTEND_GREEN keep-alive message sent on
+                        # every ambulance tick it's green ahead of it -- see
+                        # condense_frontend.py's note_signal_action.
+                        cleared = prior_action != "CANNOT_CLEAR"
                     else:
                         signal_active_action[sid] = action
                         controller.apply_command(action, eta_s)
@@ -229,6 +243,7 @@ def main() -> None:
                             "type": "signal_command",
                             "signal_id": sid,
                             "action": action,
+                            "cleared": cleared,
                             "ambulance_id": device_id,
                             "distance_m": round(dist_m, 1),
                             "eta_s": round(eta_s, 2) if eta_s is not None else None,
@@ -237,25 +252,56 @@ def main() -> None:
                         },
                     )
         elif message.topic == cars_topic and latlng is not None:
+            # Cars on the opposite carriageway aren't in the ambulance's
+            # path and don't need to move aside -- kafka_producer.py always
+            # drives the ambulance forward along MAIN_ROUTE, so only "main"
+            # direction cars are candidates for a warning.
+            if payload.get("direction") == "opposite":
+                continue
             car_lat, car_lng = latlng
+            nearest_distance_m: float | None = None
+            nearest_amb_id: str | None = None
             for amb_id, (amb_lat, amb_lng) in ambulances.items():
                 distance_m = haversine_m(amb_lat, amb_lng, car_lat, car_lng)
-                if distance_m > alert_radius_m:
-                    continue
+                if nearest_distance_m is None or distance_m < nearest_distance_m:
+                    nearest_distance_m = distance_m
+                    nearest_amb_id = amb_id
+
+            was_alerted = device_id in currently_alerted
+            is_within_radius = nearest_distance_m is not None and nearest_distance_m <= alert_radius_m
+            # Hysteresis: clear only once well outside the radius, so a car
+            # sitting right at the boundary doesn't flicker alerted/cleared.
+            is_clear = nearest_distance_m is not None and nearest_distance_m > alert_radius_m * 1.5
+            car_ts = payload.get("timestamp")
+
+            if is_within_radius and not was_alerted:
                 last_alert = alerted_recently.get(device_id, 0.0)
-                if now - last_alert < ALERT_DEBOUNCE_S:
-                    continue
-                alerted_recently[device_id] = now
-                alerts_sent += 1
-                car_ts = payload.get("timestamp")
+                if now - last_alert >= ALERT_DEBOUNCE_S:
+                    alerted_recently[device_id] = now
+                    currently_alerted.add(device_id)
+                    alerts_sent += 1
+                    producer.send(
+                        output_topic,
+                        {
+                            "type": "vehicle_alert",
+                            "state": "ALERTED",
+                            "vehicle_id": device_id,
+                            "ambulance_id": nearest_amb_id,
+                            "distance_m": round(nearest_distance_m, 1),
+                            "latency_ms": round((time.time() - car_ts) * 1000, 1) if car_ts else None,
+                            "ts": time.time(),
+                        },
+                    )
+            elif was_alerted and is_clear:
+                currently_alerted.discard(device_id)
                 producer.send(
                     output_topic,
                     {
                         "type": "vehicle_alert",
+                        "state": "CLEARED",
                         "vehicle_id": device_id,
-                        "ambulance_id": amb_id,
-                        "distance_m": round(distance_m, 1),
-                        "latency_ms": round((time.time() - car_ts) * 1000, 1) if car_ts else None,
+                        "ambulance_id": nearest_amb_id,
+                        "distance_m": round(nearest_distance_m, 1) if nearest_distance_m is not None else None,
                         "ts": time.time(),
                     },
                 )

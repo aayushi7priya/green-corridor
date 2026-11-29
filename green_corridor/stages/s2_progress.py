@@ -57,6 +57,7 @@ def compute_progress(state: AmbulanceProgressState, msg: dict) -> dict:
         "route_pos_m": round(route_pos_m, 2),
         "smoothed_speed_mps": round(state.smoothed_speed_mps, 2),
         "on_route": state.on_route,
+        "corridor_on": msg.get("corridor_on", True),
         "eta_known": eta_known,
         "upcoming_signals": upcoming,
         "amb_src_ts": msg["src_ts"],

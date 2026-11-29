@@ -264,10 +264,18 @@ const STATE = {
   lastAmbTick: null,
 };
 
+// On a plain deployment this page is served at "/", so BASE_PATH is "".
+// Hosted behind Condense's "Expose HTTPs Server", the whole app sits under
+// a generated prefix (e.g. "/5ebc26c3-.../"), and EVERY request -- API
+// fetches and the WebSocket -- must include that same prefix or they miss
+// the backend entirely and fall through to Condense's static-file fallback.
+// Deriving it from the page's own URL means this works unmodified either way.
+const BASE_PATH = window.location.pathname.replace(/\/$/, '');
+
 let map;
 let routeLine;
 async function init() {
-  const layout = await fetch('/api/static-layout').then(r => r.json());
+  const layout = await fetch(`${BASE_PATH}/api/static-layout`).then(r => r.json());
   const center = layout.route_points[Math.floor(layout.route_points.length/2)];
   map = L.map('map', { zoomControl: true }).setView(center, 16);
   // OpenStreetMap standard tiles: no API key required, fine for a low-volume
@@ -321,7 +329,8 @@ async function init() {
 }
 
 function connectWS() {
-  const ws = new WebSocket(`ws://${location.host}/ws`);
+  const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${wsProtocol}//${location.host}${BASE_PATH}/ws`);
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     handleMessage(msg);
@@ -629,7 +638,7 @@ function tickTimers() {
 }
 
 async function post(action) {
-  return fetch(`/api/control/${action}`, { method: 'POST' });
+  return fetch(`${BASE_PATH}/api/control/${action}`, { method: 'POST' });
 }
 
 let simRunning = true;
@@ -763,7 +772,7 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 async function waitForFlags(predicate, timeoutMs) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const res = await fetch('/api/flags');
+    const res = await fetch(`${BASE_PATH}/api/flags`);
     const flags = await res.json();
     if (predicate(flags)) return flags;
     await sleep(400);
@@ -865,7 +874,7 @@ document.getElementById('btn-set-route').onclick = async () => {
   btn.disabled = true;
   setRoutePickStatus('Fetching the real route between those points and restarting the simulation...');
   try {
-    const res = await fetch('/api/route', {
+    const res = await fetch(`${BASE_PATH}/api/route`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: ROUTE_PICK.source, destination: ROUTE_PICK.destination }),
@@ -879,7 +888,7 @@ document.getElementById('btn-set-route').onclick = async () => {
   await sleep(2000);
   for (let i = 0; i < 30; i++) {
     try {
-      const r = await fetch('/api/flags');
+      const r = await fetch(`${BASE_PATH}/api/flags`);
       if (r.ok) { location.reload(); return; }
     } catch (e) { /* server still restarting */ }
     await sleep(1000);

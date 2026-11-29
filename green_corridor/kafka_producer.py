@@ -47,11 +47,13 @@ def _make_cars(n: int) -> list[dict]:
     rng = random.Random(7)
     cars = []
     for i in range(n):
-        route = MAIN_ROUTE if i % 2 == 0 else OPPOSITE_ROUTE
+        direction = "main" if i % 2 == 0 else "opposite"
+        route = MAIN_ROUTE if direction == "main" else OPPOSITE_ROUTE
         cars.append(
             {
                 "vehicle_id": f"car-{i:03d}",
                 "route": route,
+                "direction": direction,
                 "route_pos_m": rng.uniform(0, route.length_m),
                 "speed_mps": rng.uniform(*CAR_SPEED_RANGE_MPS),
             }
@@ -108,6 +110,7 @@ def main() -> None:
                     "vehicle_id": car["vehicle_id"],
                     "lat": car_lat,
                     "lng": car_lng,
+                    "direction": car["direction"],
                     "speed_mps": car["speed_mps"],
                     "timestamp": time.time(),
                 },

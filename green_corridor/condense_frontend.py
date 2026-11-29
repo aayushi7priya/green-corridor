@@ -28,7 +28,8 @@ below) rather than a broken request, but won't do anything.
 Run with: python -m green_corridor.condense_frontend
 Required env vars: KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD,
 AMBULANCE_TOPIC, CARS_TOPIC, OUTPUT_TOPIC.
-Optional: PORT (default 8000).
+Optional: portNumber (Condense's own HTTPs-exposure port variable) or PORT
+(fallback, e.g. for local runs), default 8000.
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 
@@ -82,10 +84,14 @@ class LiveMetrics:
         if latency_ms is not None:
             self._latencies_ms.append(latency_ms)
 
-    def note_signal_action(self, action: str) -> None:
+    def note_signal_action(self, action: str, cleared: bool | None = None) -> None:
         if action == "CANNOT_CLEAR":
             self.cannot_clear_count += 1
-        elif action in ("HOLD_GREEN", "EXTEND_GREEN", "REQUEST_GREEN"):
+        elif action == "RELEASE" and cleared:
+            # Counted once per signal release, not once per HOLD_GREEN/
+            # EXTEND_GREEN/REQUEST_GREEN keep-alive message condense_bridge.py
+            # sends on every ambulance tick while it's green ahead of it --
+            # that inflated this metric well past the number of signals.
             self.signals_cleared_on_time += 1
 
     def snapshot(self) -> dict:
@@ -132,14 +138,16 @@ def _translate(topic_name: str, ambulance_topic: str, cars_topic: str, payload: 
     else:
         msg_type = payload.get("type")
         if msg_type == "vehicle_alert":
-            metrics.alerts_total += 1
-            metrics.note_latency(payload.get("latency_ms"))
+            state = payload.get("state", "ALERTED")
+            if state == "ALERTED":
+                metrics.alerts_total += 1
+                metrics.note_latency(payload.get("latency_ms"))
             out.append(
                 {
                     "topic": "vehicle.alerts",
                     "key": payload.get("vehicle_id", "unknown"),
                     "value": {
-                        "state": "ALERTED",
+                        "state": state,
                         "distance_m": payload.get("distance_m"),
                         "eta_s": None,
                     },
@@ -147,7 +155,7 @@ def _translate(topic_name: str, ambulance_topic: str, cars_topic: str, payload: 
             )
         elif msg_type == "signal_command":
             metrics.note_latency(payload.get("latency_ms"))
-            metrics.note_signal_action(payload.get("action", ""))
+            metrics.note_signal_action(payload.get("action", ""), payload.get("cleared"))
             out.append(
                 {
                     "topic": "signal.commands",
@@ -202,7 +210,10 @@ def create_app() -> FastAPI:
             ambulance_topic,
             cars_topic,
             output_topic,
-            group_id=f"{username}_condense_frontend_{os.getpid()}",
+            # Unique per process (not just os.getpid(), which is often 1
+            # inside a container and could collide across instances) so
+            # multiple dashboard viewers never split partitions between them.
+            group_id=f"{username}_condense_frontend_{uuid.uuid4().hex[:8]}",
             bootstrap_servers=bootstrap,
             security_protocol="SASL_PLAINTEXT",
             sasl_mechanism="SCRAM-SHA-512",
@@ -283,5 +294,8 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8000"))
+    # Condense's "Expose HTTPs Server" expects the app to bind to whichever
+    # port it assigns via "portNumber" -- our own PORT var is kept as a
+    # fallback for local runs / other deployment modes.
+    port = int(os.environ.get("portNumber") or os.environ.get("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)

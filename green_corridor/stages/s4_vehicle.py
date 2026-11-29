@@ -12,8 +12,6 @@ HEADING_TOLERANCE_DEG = 45.0
 ALERT_DISTANCE_M = 400.0
 ALERT_ETA_S = 25.0
 CLEAR_TRIGGER_M = -20.0
-MIN_UPDATE_SPACING_S = 3.0
-MIN_ETA_CHANGE_S = 5.0
 
 NONE, ALERTED, CLEARED = "NONE", "ALERTED", "CLEARED"
 
@@ -21,8 +19,6 @@ NONE, ALERTED, CLEARED = "NONE", "ALERTED", "CLEARED"
 class AlertPairState:
     def __init__(self) -> None:
         self.state = NONE
-        self.last_sent_ts: float = 0.0
-        self.last_eta_s: float | None = None
 
 
 def decide_alert(
@@ -48,6 +44,16 @@ def decide_alert(
     car_proj = MAIN_ROUTE.project(car_lat, car_lng)
     straight_ish = abs(car_proj.route_pos_m - amb_route_pos)
     if straight_ish > PREFILTER_RADIUS_M * 3:
+        # Safety valve: a car can only reach CLEARED by first falling behind
+        # the ambulance (step 4's d <= 0 branch). If the ambulance stops
+        # advancing (reaches its destination and parks, or gets reset) while
+        # a car is still ALERTED and ahead of it, that car would otherwise
+        # stay stuck yellow forever, however far away it later drifts -- so
+        # once the gap is unmistakably too large for the two to still be
+        # interacting, force-clear it rather than leave it hanging.
+        if pair.state == ALERTED:
+            pair.state = CLEARED
+            return {"state": CLEARED, "distance_m": None, "eta_s": None, "message_type": "out_of_range"}
         return None
 
     # Step 2: on the ambulance's remaining route?
@@ -74,16 +80,14 @@ def decide_alert(
     if not (0 < d <= ALERT_DISTANCE_M and eta_to_car <= ALERT_ETA_S):
         return None
 
-    # Step 5: throttling
+    # Step 5: a car only ever gets told once per approach -- repeating the
+    # same "move aside" warning every few seconds while it's already moved
+    # aside is just noise for the driver, and it was also what inflated the
+    # alerts_total metric (one message per resend, not one per car).
     if pair.state == ALERTED:
-        spacing_ok = (now - pair.last_sent_ts) >= MIN_UPDATE_SPACING_S
-        eta_changed = pair.last_eta_s is None or abs(eta_to_car - pair.last_eta_s) >= MIN_ETA_CHANGE_S
-        if not (spacing_ok and eta_changed):
-            return None
+        return None
 
     pair.state = ALERTED
-    pair.last_sent_ts = now
-    pair.last_eta_s = eta_to_car
     return {
         "state": ALERTED,
         "distance_m": round(d, 1),
@@ -107,6 +111,14 @@ async def run_s4(bus: Bus, veh_clean_topic: str, progress_topic: str, alerts_top
 
     async for msg in bus.consume(veh_clean_topic):
         if latest_progress is None or not latest_progress.get("on_route", True):
+            continue
+        # The baseline leg of a comparison run represents "no corridor
+        # system at all" -- it shouldn't warn cars to move aside any more
+        # than it should get green-light preemption (see the same gate in
+        # Simulator._listen_commands). Without this, baseline cars still
+        # showed the yellow "alerted" marker even though nothing in the
+        # baseline world is actually telling them to move.
+        if not latest_progress.get("corridor_on", True):
             continue
         vid = msg.key
         pair = pairs.setdefault(vid, AlertPairState())

@@ -120,9 +120,18 @@ _DEFAULT_MAIN_POINTS: list[tuple[float, float]] = [
 
 MAIN_POINTS: list[tuple[float, float]] = _load_configured_points() or _DEFAULT_MAIN_POINTS
 
-N_SIGNALS = 12
+# Signal count scales with route length rather than staying fixed: the
+# default ~3km Bengaluru route gets exactly 12 (same as before), and a
+# custom source/destination gets proportionally more or fewer signals,
+# spaced the same ~every 1/12th of the default route's length, so a longer
+# custom route doesn't end up with 12 signals stretched absurdly far apart
+# (or a short one with them bunched on top of each other).
+_DEFAULT_ROUTE_LENGTH_M = Route(_DEFAULT_MAIN_POINTS).length_m
+_DEFAULT_N_SIGNALS = 12
+_SIGNAL_SPACING_M = _DEFAULT_ROUTE_LENGTH_M / _DEFAULT_N_SIGNALS
 
 MAIN_ROUTE = Route(MAIN_POINTS)
+N_SIGNALS = max(1, round(MAIN_ROUTE.length_m / _SIGNAL_SPACING_M))
 OPPOSITE_ROUTE = Route(list(reversed(MAIN_POINTS)))
 
 LANE_WIDTH_M = 3.5

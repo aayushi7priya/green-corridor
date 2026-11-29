@@ -162,6 +162,16 @@ class Simulator:
             action = msg.value.get("action")
             if action == "CANNOT_CLEAR":
                 continue
+            # The pipeline (run_s3) issues these for any approaching
+            # ambulance regardless of corridor_on -- it has no notion of a
+            # baseline mode. Applying them unconditionally meant the
+            # "baseline" leg of a comparison run got the same green-light
+            # preemption as the corridor leg, so they always finished in
+            # the same time (the 0.0s / 0% difference this is fixing).
+            # Baseline must run on fixed-time signals only; RELEASE is
+            # allowed through either way since it's just clearing a hold.
+            if not self.flags.corridor_on and action != "RELEASE":
+                continue
             ctrl.apply_command(action, eta_s=msg.value.get("eta_s"))
             self._active_holds[sid] = time.time()
 
@@ -306,7 +316,10 @@ class Simulator:
         new_pos = car.route_pos_m + effective * dt
         if stop_line is not None:
             new_pos = min(new_pos, stop_line)
-        car.route_pos_m = new_pos % route.length_m
+        # Clamp at the route's end instead of wrapping (used to teleport the
+        # car instantly back to the start) or bouncing (made it drive
+        # backward against traffic) -- it just comes to a stop on the road.
+        car.route_pos_m = min(new_pos, route.length_m)
 
         if car.lane_index == 0:
             target_offset = MOVE_ASIDE_MAX_M if car.slowed_for_alert else 0.0
@@ -376,6 +389,7 @@ class Simulator:
             "route_id": "main",
             "planned_route_segments": AMBULANCE_ROUTE_SEGMENTS,
             "on_route_actual": not self.flags.off_route,
+            "corridor_on": self.flags.corridor_on,
             "src_ts": int(time.time() * 1000),
             "sim_ts_ms": self._sim_clock_ms,
         }
