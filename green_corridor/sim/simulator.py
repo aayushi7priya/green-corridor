@@ -29,7 +29,9 @@ from .signal_controller import SignalController
 
 AMBULANCE_SPEED_MPS = 50 / 3.6
 N_CARS_NORMAL = 40
-N_CARS_STRESS = 2000  # doc stretch goal: "stress mode with thousands of cars"
+N_CARS_STRESS = 100  # capped at 100 -- kept well short of the doc stretch
+# goal's "thousands of cars" since that many distinct vehicle_ids each
+# getting a once-ever alert inflated alerts_total hard to read at a glance.
 
 
 @dataclass

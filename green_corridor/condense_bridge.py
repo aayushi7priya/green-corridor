@@ -1,27 +1,27 @@
 """Condense/Kafka bridge -- runs as a Custom Transform Application on Condense.
 
-Unlike the local simulator (sim/simulator.py), this does not assume vehicles
-sit on our fixed Bengaluru route polyline: Condense's Data Simulator emits
-generic fake telematics coordinates, not points along a real road. So this
-bridge uses straight-line distance (core.geo.haversine_m) between the
-ambulance's latest known position and each car, instead of our route-based
-segment logic for the vehicle-alert half. It's a deliberately simpler
-decision rule than S4 in stages/, chosen because the input data doesn't
-support the richer one here.
+kafka_producer.py publishes cars/ambulance that actually sit on our real
+Bengaluru route polyline (unlike Condense's generic Data Simulator, which
+teleports to random points worldwide), so the vehicle-alert decision here
+reuses stages/s4_vehicle.py's real decide_alert() directly rather than a
+separate reimplementation -- this used to not be possible (see below), and
+having two independently-maintained copies of the same decision logic was
+exactly how a correctness fix landed in one and not the other for a while.
 
-The signal-preemption half (below) DOES use the real route: the ambulance's
-lat/lng is projected onto core.route_data.MAIN_ROUTE to get a route position,
-which is meaningful since our own kafka_producer.py (unlike the generic Data
-Simulator) publishes points that actually sit on that polyline.
+Runs via docker-entrypoint.sh with green_corridor/ as the process's own
+working directory (cwd), the same convention main.py already uses (`cd
+green_corridor && python -m main`) -- not `python -m green_corridor.condense_bridge`
+from its parent, where green_corridor is a package and plain `core`/`stages`
+aren't importable names. That mismatch is why this file used to reimplement
+its own trimmed copies of stages/s3_signal.py and stages/s4_vehicle.py's
+decision logic instead of importing them.
 
-This file reimplements a trimmed version of stages/s3_signal.py's decision
-logic rather than importing it: that module (and sim/signal_controller.py's
-siblings) use absolute imports like `from core.bus import Bus`, which only
-resolve when green_corridor/ itself is the sys.path root -- not under this
-file's own invocation (`python -m green_corridor.condense_bridge`, where
-green_corridor is a package and plain `core` doesn't exist). Reimplementing
-the small decision function here avoids depending on that invocation detail
-in a module we don't own.
+One real physics difference stages/s4_vehicle.py didn't originally account
+for: kafka_producer.py loops the ambulance and every car around the route
+forever (so the Condense demo keeps running unattended), while the local
+simulator's ambulance stops at the end instead. decide_alert() now handles
+that wrap-around case too (see its own comments), so reusing it here is
+correct in both contexts.
 
 Flow: consume AMBULANCE_TOPIC (latest position wins) and CARS_TOPIC (one
 message per car per tick) from Kafka. Per ambulance update: (1) decide which
@@ -30,11 +30,14 @@ signals' simulated phase clocks and decide HOLD_GREEN/EXTEND_GREEN/
 REQUEST_GREEN/CANNOT_CLEAR/RELEASE for each one ahead of the ambulance
 (signal_command), applying the command to that signal's own SignalController
 so its state actually changes. Also periodically produces a metrics message.
+(The signal-preemption half still reimplements a trimmed version of
+stages/s3_signal.py rather than importing it -- that one needs a bit more
+restructuring to reuse cleanly, left for a follow-up.)
 
-Run with: python -m green_corridor.condense_bridge
+Run with: python -m condense_bridge (from inside green_corridor/)
 Required env vars: KAFKA_BOOTSTRAP_SERVERS, KAFKA_USERNAME, KAFKA_PASSWORD,
 AMBULANCE_TOPIC, CARS_TOPIC, OUTPUT_TOPIC.
-Optional: ALERT_RADIUS_M (default 400), METRICS_INTERVAL_S (default 10).
+Optional: METRICS_INTERVAL_S (default 10).
 """
 from __future__ import annotations
 
@@ -45,9 +48,10 @@ import uuid
 
 from kafka import KafkaConsumer, KafkaProducer
 
-from .core.geo import haversine_m
-from .core.route_data import MAIN_ROUTE, SIGNALS_REGISTRY
-from .sim.signal_controller import SignalController
+from core.geo import haversine_m
+from core.route_data import MAIN_ROUTE, MAIN_ZONING, SIGNALS_REGISTRY
+from sim.signal_controller import SignalController
+from stages.s4_vehicle import AlertPairState, decide_alert
 
 # At the ambulance's ~50 km/h nominal speed, 200m was only ~14s of lead
 # time -- barely enough for yellow+all-red clearance (5s) alone, with no
@@ -138,7 +142,6 @@ def main() -> None:
     ambulance_topic = _env("AMBULANCE_TOPIC")
     cars_topic = _env("CARS_TOPIC")
     output_topic = _env("OUTPUT_TOPIC")
-    alert_radius_m = float(os.environ.get("ALERT_RADIUS_M", "400"))
     metrics_interval_s = float(os.environ.get("METRICS_INTERVAL_S", "10"))
 
     common_kwargs = dict(
@@ -170,20 +173,8 @@ def main() -> None:
 
     ambulances: dict[str, tuple[float, float]] = {}
     ambulance_route_pos: dict[str, float] = {}  # ambulance_id -> route_pos_m
-    alerted_recently: dict[str, float] = {}  # vehicle_id -> last alert ts, debounce
-    currently_alerted: set[str] = set()
-    alerted_since: dict[str, float] = {}  # vehicle_id -> ts it became ALERTED
-    ALERT_DEBOUNCE_S = 5.0
-    # How far behind the ambulance (in route metres) a car has to fall before
-    # it counts as "passed" -- mirrors stages/s4_vehicle.py's CLEAR_TRIGGER_M.
-    CLEAR_TRIGGER_M = -20.0
-    # Last-resort backstop, independent of position: kafka_producer.py loops
-    # the ambulance/cars around the route forever, so on a short enough loop
-    # a car could end up oscillating ahead/behind the ambulance across laps
-    # in a way the route-position check alone doesn't cleanly resolve. Kept
-    # long (rarely triggers in practice) so it doesn't fight the route-based
-    # check and force-clear a car that's still genuinely being approached.
-    MAX_ALERT_DURATION_S = 25.0
+    ambulance_speed: dict[str, float] = {}  # ambulance_id -> speed_mps
+    alert_pairs: dict[str, AlertPairState] = {}  # vehicle_id -> decide_alert's own state
 
     signal_controllers = {
         sid: SignalController(sid, cfg, seed=hash(sid) % (2**31))
@@ -203,7 +194,7 @@ def main() -> None:
     print(
         f"[condense_bridge] starting -- ambulance_topic={ambulance_topic} "
         f"cars_topic={cars_topic} output_topic={output_topic} "
-        f"alert_radius_m={alert_radius_m} signals={len(signal_controllers)}"
+        f"signals={len(signal_controllers)}"
     )
 
     for message in consumer:
@@ -225,6 +216,7 @@ def main() -> None:
                 amb_route_pos_m = MAIN_ROUTE.project(amb_lat, amb_lng).route_pos_m
                 ambulance_route_pos[device_id] = amb_route_pos_m
                 amb_speed_mps = float(payload.get("speed_mps") or 0.0)
+                ambulance_speed[device_id] = amb_speed_mps
                 for sid, cfg in SIGNALS_REGISTRY.items():
                     dist_m = cfg["route_pos_m"] - amb_route_pos_m
                     eta_s = dist_m / amb_speed_mps if amb_speed_mps > 1.0 and dist_m >= 0 else None
@@ -275,72 +267,47 @@ def main() -> None:
             # direction cars are candidates for a warning.
             if payload.get("direction") == "opposite":
                 continue
+            if not ambulances:
+                continue
             car_lat, car_lng = latlng
-            nearest_distance_m: float | None = None
+
+            # Same nearest-ambulance pick as before (relevant if this bridge
+            # is ever fed more than one ambulance_id); decide_alert itself
+            # only reasons about one ambulance's progress at a time.
             nearest_amb_id: str | None = None
+            nearest_distance_m: float | None = None
             for amb_id, (amb_lat, amb_lng) in ambulances.items():
                 distance_m = haversine_m(amb_lat, amb_lng, car_lat, car_lng)
                 if nearest_distance_m is None or distance_m < nearest_distance_m:
                     nearest_distance_m = distance_m
                     nearest_amb_id = amb_id
 
-            was_alerted = device_id in currently_alerted
-            is_within_radius = nearest_distance_m is not None and nearest_distance_m <= alert_radius_m
-
-            # The real "has the ambulance passed this car" signal: project
-            # both onto the route and check whether the car is now behind
-            # it, the same way stages/s4_vehicle.py already does locally.
-            # Straight-line distance alone can't tell "passed" from "still
-            # approaching" -- a car just behind the ambulance can be just as
-            # close as one just ahead -- which is why a passed car could
-            # stay yellow indefinitely before this.
-            is_passed = False
-            if nearest_amb_id is not None and nearest_amb_id in ambulance_route_pos:
-                car_route_pos_m = MAIN_ROUTE.project(car_lat, car_lng).route_pos_m
-                amb_route_pos_m = ambulance_route_pos[nearest_amb_id]
-                # Normalize into (-length/2, length/2] so a wrap-around lap
-                # (ambulance loops back to ~0 while the car is still near the
-                # route's end) doesn't look like "the car is way ahead".
-                delta = car_route_pos_m - amb_route_pos_m
-                length = MAIN_ROUTE.length_m
-                delta = (delta + length / 2) % length - length / 2
-                is_passed = delta <= CLEAR_TRIGGER_M
-            # Distance-based hysteresis stays as a fallback for the rare case
-            # a car can't be meaningfully projected onto the route at all.
-            is_clear = is_passed or (nearest_distance_m is not None and nearest_distance_m > alert_radius_m * 1.5)
-            timed_out = was_alerted and (now - alerted_since.get(device_id, now)) > MAX_ALERT_DURATION_S
+            car_route_pos_m = MAIN_ROUTE.project(car_lat, car_lng).route_pos_m
+            car_heading = MAIN_ROUTE.route_heading_at(car_route_pos_m)
+            car_segment_id = MAIN_ZONING.zone_id(car_route_pos_m)
             car_ts = payload.get("timestamp")
-
-            if is_within_radius and not was_alerted:
-                last_alert = alerted_recently.get(device_id, 0.0)
-                if now - last_alert >= ALERT_DEBOUNCE_S:
-                    alerted_recently[device_id] = now
-                    alerted_since[device_id] = now
-                    currently_alerted.add(device_id)
+            amb_progress = {
+                "route_pos_m": ambulance_route_pos.get(nearest_amb_id, 0.0),
+                "smoothed_speed_mps": ambulance_speed.get(nearest_amb_id, 0.0),
+            }
+            pair = alert_pairs.setdefault(device_id, AlertPairState())
+            result = decide_alert(pair, car_lat, car_lng, car_heading, car_segment_id, amb_progress, now)
+            if result is not None:
+                if result["state"] == "ALERTED":
                     alerts_sent += 1
-                    producer.send(
-                        output_topic,
-                        {
-                            "type": "vehicle_alert",
-                            "state": "ALERTED",
-                            "vehicle_id": device_id,
-                            "ambulance_id": nearest_amb_id,
-                            "distance_m": round(nearest_distance_m, 1),
-                            "latency_ms": round((time.time() - car_ts) * 1000, 1) if car_ts else None,
-                            "ts": time.time(),
-                        },
-                    )
-            elif was_alerted and (is_clear or timed_out):
-                currently_alerted.discard(device_id)
-                alerted_since.pop(device_id, None)
                 producer.send(
                     output_topic,
                     {
                         "type": "vehicle_alert",
-                        "state": "CLEARED",
+                        "state": result["state"],
                         "vehicle_id": device_id,
                         "ambulance_id": nearest_amb_id,
-                        "distance_m": round(nearest_distance_m, 1) if nearest_distance_m is not None else None,
+                        "distance_m": result.get("distance_m"),
+                        "latency_ms": (
+                            round((time.time() - car_ts) * 1000, 1)
+                            if car_ts and result["state"] == "ALERTED"
+                            else None
+                        ),
                         "ts": time.time(),
                     },
                 )

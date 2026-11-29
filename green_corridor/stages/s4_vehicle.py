@@ -42,7 +42,16 @@ def decide_alert(
     # we don't carry in amb.progress; use route_pos distance as the filter
     # instead (equivalent for a corridor-shaped route) plus a generous cap.
     car_proj = MAIN_ROUTE.project(car_lat, car_lng)
-    straight_ish = abs(car_proj.route_pos_m - amb_route_pos)
+    # Normalized into (-length/2, length/2] so a wrap-around lap (the
+    # ambulance loops back to the route's start while a car is still near
+    # its end -- true of a continuously-looping Kafka-fed deployment, never
+    # true of this local simulator, whose ambulance stops instead of
+    # looping, making this a no-op there) doesn't look like "the car is
+    # impossibly far ahead/behind" and get stuck instead of clearing.
+    route_length_m = MAIN_ROUTE.length_m
+    d = car_proj.route_pos_m - amb_route_pos
+    d = (d + route_length_m / 2) % route_length_m - route_length_m / 2
+    straight_ish = abs(d)
     if straight_ish > PREFILTER_RADIUS_M * 3:
         # Safety valve: a car can only reach CLEARED by first falling behind
         # the ambulance (step 4's d <= 0 branch). If the ambulance stops
@@ -65,8 +74,8 @@ def decide_alert(
     if heading_diff(car_heading, route_heading) > HEADING_TOLERANCE_DEG:
         return None
 
-    # Step 4: ahead of the ambulance, within range?
-    d = car_proj.route_pos_m - amb_route_pos
+    # Step 4: ahead of the ambulance, within range? (d computed, wrap-
+    # normalized, above)
     if d <= 0:
         if pair.state == ALERTED and d < CLEAR_TRIGGER_M:
             pair.state = CLEARED

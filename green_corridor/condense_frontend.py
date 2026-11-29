@@ -48,8 +48,8 @@ from fastapi.responses import FileResponse
 
 from kafka import KafkaConsumer
 
-from .condense_bridge import _extract_latlng
-from .core.route_data import (
+from condense_bridge import _extract_latlng
+from core.route_data import (
     MAIN_LANE_BOUNDARIES,
     MAIN_POINTS,
     OPPOSITE_LANE_BOUNDARIES,

@@ -48,11 +48,15 @@ import uuid
 
 from kafka import KafkaConsumer, KafkaProducer
 
-from .core.geo import Route
-from .core.route_data import MAIN_ROUTE, OPPOSITE_ROUTE, fetch_osrm_route
+from core.geo import Route
+from core.route_data import MAIN_ROUTE, OPPOSITE_ROUTE, fetch_osrm_route
 
 AMBULANCE_SPEED_MPS = 50 / 3.6
 CAR_SPEED_RANGE_MPS = (6.0, 12.0)
+# A set_car_count control message could in principle ask for any number --
+# clamp it the same way sim/simulator.py's own stress mode is capped, so a
+# stray or malicious request can't make this publish an unbounded fleet.
+MAX_CARS = 100
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -120,6 +124,7 @@ class _RouteState:
             return list(self.cars)
 
     def set_car_count(self, n: int) -> None:
+        n = max(0, min(n, MAX_CARS))
         with self._lock:
             self._n_cars = n
             self.cars = _make_cars(n, self.main_route, self.opposite_route)
@@ -187,7 +192,7 @@ def main() -> None:
     password = _env("KAFKA_PASSWORD")
     ambulance_topic = _env("AMBULANCE_TOPIC")
     cars_topic = _env("CARS_TOPIC")
-    n_cars = int(os.environ.get("N_CARS", "15"))
+    n_cars = max(0, min(int(os.environ.get("N_CARS", "15")), MAX_CARS))
     tick_s = float(os.environ.get("TICK_S", "1.0"))
     control_topic = os.environ.get("ROUTE_CONTROL_TOPIC")
 
