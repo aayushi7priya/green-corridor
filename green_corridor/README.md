@@ -1,26 +1,39 @@
-# Green Corridor Pipeline (local prototype)
+# Green Corridor Pipeline
 
-Simulated ambulance green-corridor pipeline, per `Green Corridor Pipeline
+A simulated ambulance green-corridor pipeline, per `Green Corridor Pipeline
 Project Design Document.pdf`. Every vehicle, signal and driver here is
 simulated — nothing controls real infrastructure.
 
-## What's implemented (local, no Docker/Kafka required)
+Two ways to run it:
 
-- **Simulator** (`sim/`): 1 ambulance, 40 background cars, 12 fixed-time
-  signals on a real ~3km road-following corridor (OSRM-routed Bengaluru
-  streets, baked in as static reference data), with GPS jitter/drops/
-  duplicates. Alerted cars visibly swerve a few metres toward the shoulder
-  and slow down, matching the doc's "move left" alert.
+1. **Local, zero infra** — an in-memory pub/sub bus, one process, no Kafka
+   or Docker needed. Good for quick iteration and demos.
+2. **On Condense** — the same decision logic (stages/, sim/) running
+   against real Kafka, deployed as Condense Custom Transform + HTTPs
+   Exposure apps.
+
+The pipeline logic itself doesn't know which mode it's in: every stage only
+ever calls `bus.publish` / `bus.consume`, never anything broker-specific, so
+the local and Condense paths share the exact same decision code.
+
+## What's implemented
+
+- **Simulator** (`sim/`): 1 ambulance, up to 100 background cars (40 by
+  default, 100 in stress mode), 12 fixed-time signals on a real ~3km
+  road-following corridor (OSRM-routed Bengaluru streets, baked in as
+  static reference data), with GPS jitter/drops/duplicates. Alerted cars
+  visibly swerve a few metres toward the shoulder and slow down, matching
+  the doc's "move left" alert.
 - **Pipeline stages S1–S5** (`stages/`): clean/dedupe, route progress + ETA,
   signal decisions (hold/extend/request/cannot-clear), vehicle alert
   decisions, latency + outcome metrics. Logic is in plain, unit-tested
   functions with no transport code inside, per the design doc's "keep the
-  maths in plain functions" rule — so porting to Kafka/Redpanda/Condense
-  later is just a new `Bus` implementation, not a rewrite.
+  maths in plain functions" rule.
 - **Gateway** (`gateway/app.py`): FastAPI + WebSocket, forwards every topic
-  to the browser, plus REST controls (start/stop simulation, start
-  ambulance, corridor on/off, cut feed, send off-route, toggle noise, run a
-  baseline-vs-corridor comparison).
+  to the browser, plus REST controls — start/stop simulation, start/reset
+  ambulance, corridor on/off, cut/restore the feed, send off-route, toggle
+  GPS noise, stress mode (100 cars), pick a custom source/destination route,
+  and run a baseline-vs-corridor comparison.
 - **Dashboard** (`frontend/index.html`): live map (Leaflet, zoomed to the
   corridor), a legend explaining every colour, a status strip showing
   what's actually running, signal panel (including a distinct
@@ -32,78 +45,65 @@ simulated — nothing controls real infrastructure.
   the corridor off, once on, sped up 10x so it doesn't take two real
   4-minute ambulance runs back to back, and reports both travel times and
   stopped-at-red times side by side.
+- **Stress mode**: bumps background traffic from 40 to 100 cars on demand
+  (`N_CARS_STRESS` in `sim/simulator.py`), to see how alert/signal behaviour
+  holds up under heavier traffic.
+- **Condense deployment** (`condense_bridge.py`, `kafka_producer.py`,
+  `condense_frontend.py`): the same corridor and decision logic running
+  against real Kafka on Condense instead of the in-memory bus — see
+  "Running on Condense" below.
 - **Tests** (`tests/`): geo/route projection, ETA computation, S1
-  clean/dedupe (including a regression test for the sped-up-replay timing
-  bug below), the signal-crossing fix, and S3 signal-decision/release/
-  fail-safe logic (26 tests, `pytest`).
+  clean/dedupe, the signal-crossing fix, stress mode, and S3
+  signal-decision/release/fail-safe logic, `pytest`.
 
-### Bugs found and fixed this pass
 
-- **Signal detection could skip over a red light.** The "is a signal
-  blocking me" check used a fixed ~17m position window, but a vehicle can
-  cover ~14m in a single 1-second tick, so it could stride clean over that
-  window and never register the signal as blocking — corridor or not. Fixed
-  by checking whether a signal falls inside the distance about to be
-  travelled, not a fixed band. This was silently making the corridor's
-  effect disappear.
-- **Sequence numbers reset to 0 on any reset** (ambulance start/reset, or a
-  comparison leg), which made S1's dedupe logic treat every subsequent
-  message as "out of order" and silently drop the entire feed forever.
-  Fixed by carrying sequence numbers forward across resets.
-- **GPS-jump filter used wall-clock time**, which broke completely once the
-  comparison replay started compressing wall-clock time 10x relative to
-  simulated time — every message looked like an impossible speed jump.
-  Fixed by tagging messages with simulated time (`sim_ts_ms`) and keying the
-  physical-plausibility check off that instead.
-
-### Why no Docker/Kafka yet
-
-This machine doesn't have Docker installed, and the design doc calls for
-porting to Condense anyway once sandbox access opens, so paying for a local
-Kafka/Redpanda broker now would be throwaway work. Instead there's an
-in-memory async "topic bus" (`core/bus.py`) with the same
-publish/subscribe shape Kafka would have (keyed messages, one topic → many
-consumers). All five stages and the simulator only ever call `bus.publish`
-/ `bus.consume` — never anything broker-specific — so swapping in a real
-Kafka-backed `Bus` (or a Condense one) later is a contained change, not a
-rewrite of the pipeline logic.
-
-### Not yet implemented
-
-- Two-ambulance conflict resolution, cab-SOS trigger, and stress mode
-  (stretch goals) are not built.
-- No real Docker Compose / Kafka / Condense wiring yet — see above.
-
-## Run it
+## Run it locally
 
 ```bash
-cd "Condense Hackathon"
-python3 -m pip install -r green_corridor/requirements.txt
-python3 -m green_corridor.main
+cd green_corridor
+python3 -m pip install -r requirements.txt
+python3 -m main
 ```
 
 Then open http://localhost:8000. Use the control buttons to start the
 ambulance, toggle the corridor on/off, cut the ambulance feed (watch signals
-release), or send it off-route.
+release), send it off-route, toggle stress mode, or run the
+baseline-vs-corridor comparison.
 
-Run tests:
 
-```bash
-python3 -m pytest green_corridor/tests -q
+## Running on Condense
+
+Three pieces, each a separate Condense Application, all from one Docker
+image (`RUN_TARGET` env var picks which script runs):
+
+| App | Script | What it does |
+| --- | --- | --- |
+| Producer | `kafka_producer.py` | Publishes simulated ambulance + car GPS (real road-following points) to Kafka. Replaces Condense's built-in Telematics Data Simulator, which teleports vehicles to random points worldwide instead of along our route. |
+| Custom Transform | `condense_bridge.py` | Consumes ambulance/car topics, runs signal-preemption decisions and the real route-aware `decide_alert` from `stages/s4_vehicle.py`, ticks each signal's phase clock, republishes signal state/alerts/metrics. |
+| HTTPs Exposure | `condense_frontend.py` | FastAPI + WebSocket gateway serving the live dashboard, bound to Condense's `portNumber`. |
+
+Required env vars (shared across all three): `KAFKA_BOOTSTRAP_SERVERS`,
+`KAFKA_USERNAME`, `KAFKA_PASSWORD`, `AMBULANCE_TOPIC`, `CARS_TOPIC`.
+`condense_bridge.py` additionally needs `OUTPUT_TOPIC`
+(optional: `METRICS_INTERVAL_S`, default 10). `condense_frontend.py` reads
+`OUTPUT_TOPIC` too, plus Condense's own `portNumber` (or `PORT` locally).
+`kafka_producer.py` optionally takes `N_CARS` (default 15) and `TICK_S`
+(default 1.0).
+
+
+## Project layout
+
 ```
-
-## What I need from you
-
-1. **Confirm the demo corridor is fine as a synthetic polyline** (not a real
-   street) — avoids map-tile usage limits during a live demo, per the doc.
-   If you'd rather it trace a real street layout, send coordinates.
-2. **Condense access**: once you have sandbox credentials/docs, send them —
-   porting stages onto Condense (section 11 of the doc) is the next phase,
-   and the stage logic here was deliberately kept broker-agnostic for it.
-3. **Scope call for the next session**: do you want S4 polish and the
-   baseline/corridor side-by-side replay next, or go straight at the
-   Condense port (P7)? The doc's own build plan (section 13) suggests P6
-   (vehicle alerts, done) then P7 (Condense) then P8 (polish/docs).
-4. Any real deadline/kickoff dates for the hackathon (doc section 15, left
-   blank) — worth filling in so the build plan phases above have actual
-   target dates.
+green_corridor/
+  core/        geo math, route data, the Bus abstraction (local + Kafka)
+  stages/      S1-S5 decision logic — plain functions, no transport code
+  sim/         local simulator + signal controller (the "physics")
+  gateway/     FastAPI app for the local all-in-one dashboard
+  frontend/    the dashboard itself (Leaflet + vanilla JS)
+  tests/       pytest suite for core/ and stages/
+  main.py                 local single-process runner
+  kafka_input_bridge.py   feeds main.py's pipeline from real Kafka
+  kafka_producer.py       Condense app: publishes simulated vehicle GPS
+  condense_bridge.py      Condense app: the decision bridge over Kafka
+  condense_frontend.py    Condense app: dashboard gateway over Kafka
+```
