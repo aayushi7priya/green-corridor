@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="520" viewBox="0 0 1300 520" font-family="Helvetica, Arial, sans-serif">
+  <rect width="1300" height="520" fill="#ffffff"/>
+  <text x="650" y="40" text-anchor="middle" font-size="26" font-weight="700" fill="#1a1a2e">What Runs on Condense</text>
+
+  <defs>
+    <marker id="arrow2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3 L0,6 Z" fill="#555"/>
+    </marker>
+  </defs>
+
+  <!-- Condense boundary -->
+  <rect x="280" y="80" width="760" height="360" rx="14" fill="#fbf7ee" stroke="#d99a2b" stroke-width="2" stroke-dasharray="8,5"/>
+  <text x="660" y="110" text-anchor="middle" font-size="15" font-weight="700" fill="#8a5a0b">Condense Platform</text>
+
+  <!-- Kafka cluster -->
+  <rect x="310" y="140" width="220" height="130" rx="10" fill="#fff4e0" stroke="#d99a2b" stroke-width="2"/>
+  <text x="420" y="168" text-anchor="middle" font-size="14" font-weight="700" fill="#1a1a2e">Managed Kafka</text>
+  <text x="420" y="192" text-anchor="middle" font-size="12" fill="#444">AMBULANCE_TOPIC</text>
+  <text x="420" y="212" text-anchor="middle" font-size="12" fill="#444">CARS_TOPIC</text>
+  <text x="420" y="232" text-anchor="middle" font-size="12" fill="#444">OUTPUT_TOPIC</text>
+  <text x="420" y="252" text-anchor="middle" font-size="11" fill="#888">SASL/SCRAM auth, env-injected creds</text>
+
+  <!-- Custom Transform -->
+  <rect x="560" y="140" width="230" height="130" rx="10" fill="#e6f7ec" stroke="#2fa360" stroke-width="2"/>
+  <text x="675" y="168" text-anchor="middle" font-size="14" font-weight="700" fill="#1a1a2e">Custom Transform App</text>
+  <text x="675" y="192" text-anchor="middle" font-size="12" fill="#444">condense_bridge.py</text>
+  <text x="675" y="212" text-anchor="middle" font-size="12" fill="#444">consumer + decision logic</text>
+  <text x="675" y="232" text-anchor="middle" font-size="12" fill="#444">+ producer, long-running</text>
+  <text x="675" y="252" text-anchor="middle" font-size="11" fill="#888">unique consumer group / process</text>
+
+  <!-- HTTPs exposure -->
+  <rect x="820" y="140" width="190" height="130" rx="10" fill="#f0e8fc" stroke="#7b4fd1" stroke-width="2"/>
+  <text x="915" y="168" text-anchor="middle" font-size="14" font-weight="700" fill="#1a1a2e">HTTPs Exposure</text>
+  <text x="915" y="192" text-anchor="middle" font-size="12" fill="#444">condense_frontend.py</text>
+  <text x="915" y="212" text-anchor="middle" font-size="12" fill="#444">binds to Condense's</text>
+  <text x="915" y="230" text-anchor="middle" font-size="12" fill="#444">portNumber var</text>
+
+  <line x1="530" y1="205" x2="560" y2="205" stroke="#555" stroke-width="2" marker-end="url(#arrow2)"/>
+  <line x1="790" y1="205" x2="820" y2="205" stroke="#555" stroke-width="2" marker-end="url(#arrow2)"/>
+
+  <!-- rejected: data simulator -->
+  <rect x="310" y="310" width="220" height="100" rx="10" fill="#fdeaea" stroke="#d1473f" stroke-width="2"/>
+  <text x="420" y="335" text-anchor="middle" font-size="13" font-weight="700" fill="#7a1f1a">Built-in Telematics</text>
+  <text x="420" y="352" text-anchor="middle" font-size="13" font-weight="700" fill="#7a1f1a">Data Simulator</text>
+  <text x="420" y="372" text-anchor="middle" font-size="11" fill="#7a1f1a">✗ not used — random</text>
+  <text x="420" y="388" text-anchor="middle" font-size="11" fill="#7a1f1a">teleporting coordinates</text>
+
+  <!-- our own producer -->
+  <rect x="560" y="310" width="230" height="100" rx="10" fill="#e8f0fe" stroke="#3b6fd4" stroke-width="2"/>
+  <text x="675" y="335" text-anchor="middle" font-size="13" font-weight="700" fill="#1a1a2e">kafka_producer.py</text>
+  <text x="675" y="355" text-anchor="middle" font-size="11" fill="#444">✓ used instead — real</text>
+  <text x="675" y="373" text-anchor="middle" font-size="11" fill="#444">road-following GPS,</text>
+  <text x="675" y="390" text-anchor="middle" font-size="11" fill="#444">deployed as its own app</text>
+
+  <line x1="530" y1="360" x2="560" y2="360" stroke="#555" stroke-width="2" stroke-dasharray="4,3"/>
+  <text x="545" y="350" text-anchor="middle" font-size="16" fill="#999">→</text>
+
+  <!-- outside condense -->
+  <rect x="60" y="180" width="170" height="80" rx="10" fill="#f5f5f5" stroke="#888" stroke-width="2"/>
+  <text x="145" y="208" text-anchor="middle" font-size="12" font-weight="700" fill="#333">Browser</text>
+  <text x="145" y="228" text-anchor="middle" font-size="11" fill="#555">Live dashboard</text>
+  <text x="145" y="245" text-anchor="middle" font-size="11" fill="#555">(viewer)</text>
+
+  <line x1="1010" y1="205" x2="1120" y2="205" stroke="#555" stroke-width="2"/>
+  <line x1="1120" y1="205" x2="1120" y2="220" stroke="#555" stroke-width="2"/>
+  <line x1="1120" y1="220" x2="230" y2="220" stroke="#555" stroke-width="2" marker-end="url(#arrow2)"/>
+
+  <text x="650" y="480" text-anchor="middle" font-size="12" fill="#777">Two separate Condense apps, one Docker image — RUN_TARGET env var picks which script the entrypoint runs.</text>
+</svg>

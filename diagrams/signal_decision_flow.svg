@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" font-family="Helvetica, Arial, sans-serif">
+  <rect width="1200" height="760" fill="#ffffff"/>
+  <text x="600" y="40" text-anchor="middle" font-size="26" font-weight="700" fill="#1a1a2e">Per-Signal Decision Flow (S3 / _decide_signal_action)</text>
+
+  <defs>
+    <marker id="arrow4" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3 L0,6 Z" fill="#555"/>
+    </marker>
+  </defs>
+
+  <!-- start -->
+  <rect x="470" y="80" width="260" height="55" rx="28" fill="#1a1a2e"/>
+  <text x="600" y="113" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">dist_m to signal (ahead of amb.)</text>
+
+  <line x1="600" y1="135" x2="600" y2="165" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+
+  <!-- diamond 1 -->
+  <polygon points="600,165 740,220 600,275 460,220" fill="#fdeaea" stroke="#d1473f" stroke-width="2"/>
+  <text x="600" y="215" text-anchor="middle" font-size="12" fill="#1a1a2e">dist_m &lt; 0?</text>
+  <text x="600" y="232" text-anchor="middle" font-size="11" fill="#777">(already passed)</text>
+
+  <line x1="740" y1="220" x2="880" y2="220" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="810" y="210" text-anchor="middle" font-size="11" fill="#555">yes</text>
+  <rect x="880" y="192" width="180" height="56" rx="8" fill="#e6f7ec" stroke="#2fa360" stroke-width="2"/>
+  <text x="970" y="224" text-anchor="middle" font-size="13" font-weight="700" fill="#1a1a2e">RELEASE</text>
+
+  <line x1="600" y1="275" x2="600" y2="305" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="615" y="295" font-size="11" fill="#555">no</text>
+
+  <!-- diamond 2: preemption due / eta window -->
+  <polygon points="600,305 790,365 600,425 410,365" fill="#fdeaea" stroke="#d1473f" stroke-width="2"/>
+  <text x="600" y="358" text-anchor="middle" font-size="12" fill="#1a1a2e">within PREEMPTION_DISTANCE_M,</text>
+  <text x="600" y="376" text-anchor="middle" font-size="12" fill="#1a1a2e">or inside LOOKAHEAD_WINDOW_S?</text>
+
+  <line x1="410" y1="365" x2="260" y2="365" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="335" y="355" text-anchor="middle" font-size="11" fill="#555">no</text>
+  <rect x="80" y="337" width="180" height="56" rx="8" fill="#f5f5f5" stroke="#888" stroke-width="2"/>
+  <text x="170" y="361" text-anchor="middle" font-size="13" font-weight="700" fill="#333">no action</text>
+  <text x="170" y="378" text-anchor="middle" font-size="10" fill="#666">(signal left alone)</text>
+
+  <line x1="600" y1="425" x2="600" y2="455" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="615" y="445" font-size="11" fill="#555">yes</text>
+
+  <!-- diamond 3: approach state -->
+  <polygon points="600,455 820,515 600,575 380,515" fill="#fdeaea" stroke="#d1473f" stroke-width="2"/>
+  <text x="600" y="505" text-anchor="middle" font-size="12" fill="#1a1a2e">current approach_state</text>
+  <text x="600" y="523" text-anchor="middle" font-size="12" fill="#1a1a2e">of the signal?</text>
+
+  <!-- GREEN branch -->
+  <line x1="600" y1="575" x2="230" y2="640" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="380" y="600" text-anchor="middle" font-size="11" fill="#555">GREEN</text>
+  <rect x="60" y="620" width="340" height="100" rx="8" fill="#e6f7ec" stroke="#2fa360" stroke-width="2"/>
+  <text x="230" y="645" text-anchor="middle" font-size="12" fill="#1a1a2e">green_remaining_s ≥ eta_s + GREEN_NEEDED_AFTER_S</text>
+  <text x="230" y="665" text-anchor="middle" font-size="11" fill="#555">or preemption already due</text>
+  <text x="230" y="690" text-anchor="middle" font-size="13" font-weight="700" fill="#1a1a2e">→ HOLD_GREEN</text>
+  <text x="230" y="708" text-anchor="middle" font-size="12" fill="#555">else → EXTEND_GREEN</text>
+
+  <!-- UNKNOWN / preemption due branch -->
+  <line x1="600" y1="575" x2="600" y2="640" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="615" y="600" text-anchor="middle" font-size="11" fill="#555">UNKNOWN, or preemption due</text>
+  <rect x="460" y="640" width="280" height="80" rx="8" fill="#fff4e0" stroke="#d99a2b" stroke-width="2"/>
+  <text x="600" y="675" text-anchor="middle" font-size="13" font-weight="700" fill="#1a1a2e">REQUEST_GREEN</text>
+  <text x="600" y="700" text-anchor="middle" font-size="11" fill="#555">(ask the controller to switch)</text>
+
+  <!-- RED/other branch -->
+  <line x1="600" y1="575" x2="970" y2="640" stroke="#555" stroke-width="2" marker-end="url(#arrow4)"/>
+  <text x="820" y="600" text-anchor="middle" font-size="11" fill="#555">RED / cross-green, not preempting</text>
+  <rect x="800" y="620" width="340" height="100" rx="8" fill="#f0e8fc" stroke="#7b4fd1" stroke-width="2"/>
+  <text x="970" y="645" text-anchor="middle" font-size="12" fill="#1a1a2e">can switch before CLEARANCE_S runs out?</text>
+  <text x="970" y="665" text-anchor="middle" font-size="11" fill="#555">(eta_s − GREEN_NEEDED_BEFORE_S) ≥</text>
+  <text x="970" y="682" text-anchor="middle" font-size="11" fill="#555">(time_to_main_green_s − CLEARANCE_S)</text>
+  <text x="970" y="705" text-anchor="middle" font-size="13" font-weight="700" fill="#1a1a2e">yes → REQUEST_GREEN   no → CANNOT_CLEAR</text>
+
+  <text x="600" y="750" text-anchor="middle" font-size="12" fill="#777">Decision is applied to that signal's SignalController, which may still refuse it if unsafe.</text>
+</svg>

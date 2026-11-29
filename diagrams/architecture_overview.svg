@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="620" viewBox="0 0 1400 620" font-family="Helvetica, Arial, sans-serif">
+  <rect width="1400" height="620" fill="#ffffff"/>
+  <text x="700" y="40" text-anchor="middle" font-size="26" font-weight="700" fill="#1a1a2e">Green Corridor Pipeline — System Architecture</text>
+
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3 L0,6 Z" fill="#555"/>
+    </marker>
+  </defs>
+
+  <!-- Producer -->
+  <rect x="40" y="110" width="200" height="110" rx="10" fill="#e8f0fe" stroke="#3b6fd4" stroke-width="2"/>
+  <text x="140" y="140" text-anchor="middle" font-size="15" font-weight="700" fill="#1a1a2e">kafka_producer.py</text>
+  <text x="140" y="165" text-anchor="middle" font-size="12" fill="#444">Simulated ambulance +</text>
+  <text x="140" y="182" text-anchor="middle" font-size="12" fill="#444">N cars, real road GPS</text>
+  <text x="140" y="199" text-anchor="middle" font-size="12" fill="#444">1 tick/sec</text>
+
+  <!-- Kafka -->
+  <rect x="300" y="90" width="220" height="150" rx="10" fill="#fff4e0" stroke="#d99a2b" stroke-width="2"/>
+  <text x="410" y="118" text-anchor="middle" font-size="15" font-weight="700" fill="#1a1a2e">Kafka (on Condense)</text>
+  <text x="410" y="145" text-anchor="middle" font-size="12" fill="#444">AMBULANCE_TOPIC</text>
+  <text x="410" y="165" text-anchor="middle" font-size="12" fill="#444">CARS_TOPIC</text>
+
+  <!-- Bridge -->
+  <rect x="580" y="80" width="260" height="170" rx="10" fill="#e6f7ec" stroke="#2fa360" stroke-width="2"/>
+  <text x="710" y="108" text-anchor="middle" font-size="15" font-weight="700" fill="#1a1a2e">condense_bridge.py</text>
+  <text x="710" y="106" font-size="0"/>
+  <text x="710" y="132" text-anchor="middle" font-size="12" fill="#444">Condense Custom Transform</text>
+  <text x="710" y="158" text-anchor="middle" font-size="12" fill="#444">• Signal decisions (S3-style)</text>
+  <text x="710" y="180" text-anchor="middle" font-size="12" fill="#444">• Vehicle proximity alerts</text>
+  <text x="710" y="202" text-anchor="middle" font-size="12" fill="#444">• Periodic metrics</text>
+
+  <!-- Output topic -->
+  <rect x="880" y="90" width="200" height="150" rx="10" fill="#fff4e0" stroke="#d99a2b" stroke-width="2"/>
+  <text x="980" y="118" text-anchor="middle" font-size="15" font-weight="700" fill="#1a1a2e">Kafka</text>
+  <text x="980" y="145" text-anchor="middle" font-size="12" fill="#444">OUTPUT_TOPIC</text>
+  <text x="980" y="165" text-anchor="middle" font-size="12" fill="#444">signal state,</text>
+  <text x="980" y="183" text-anchor="middle" font-size="12" fill="#444">alerts, metrics</text>
+
+  <!-- Gateway -->
+  <rect x="1120" y="90" width="240" height="150" rx="10" fill="#f0e8fc" stroke="#7b4fd1" stroke-width="2"/>
+  <text x="1240" y="118" text-anchor="middle" font-size="15" font-weight="700" fill="#1a1a2e">condense_frontend.py</text>
+  <text x="1240" y="145" text-anchor="middle" font-size="12" fill="#444">FastAPI + WebSocket</text>
+  <text x="1240" y="165" text-anchor="middle" font-size="12" fill="#444">Condense HTTPs Exposure</text>
+  <text x="1240" y="185" text-anchor="middle" font-size="12" fill="#444">fans out to browser</text>
+
+  <!-- Dashboard -->
+  <rect x="1120" y="300" width="240" height="140" rx="10" fill="#fdeaea" stroke="#d1473f" stroke-width="2"/>
+  <text x="1240" y="328" text-anchor="middle" font-size="15" font-weight="700" fill="#1a1a2e">frontend/index.html</text>
+  <text x="1240" y="355" text-anchor="middle" font-size="12" fill="#444">Leaflet live map</text>
+  <text x="1240" y="375" text-anchor="middle" font-size="12" fill="#444">signal panel, alert log,</text>
+  <text x="1240" y="395" text-anchor="middle" font-size="12" fill="#444">latency/outcome metrics</text>
+
+  <!-- arrows -->
+  <line x1="240" y1="165" x2="300" y2="165" stroke="#555" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="520" y1="165" x2="580" y2="165" stroke="#555" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="840" y1="165" x2="880" y2="165" stroke="#555" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="1080" y1="165" x2="1120" y2="165" stroke="#555" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="1240" y1="240" x2="1240" y2="300" stroke="#555" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- decision rule box -->
+  <rect x="580" y="300" width="400" height="190" rx="10" fill="#f7f7f7" stroke="#999" stroke-width="1.5" stroke-dasharray="5,4"/>
+  <text x="780" y="328" text-anchor="middle" font-size="14" font-weight="700" fill="#1a1a2e">Per-signal decision (every tick)</text>
+  <text x="600" y="355" font-size="12" fill="#444">dist_m, eta_s, approach_state, green_remaining_s</text>
+  <text x="600" y="378" font-size="12" fill="#444">   ↓</text>
+  <text x="600" y="400" font-size="12" fill="#444">HOLD_GREEN / EXTEND_GREEN /</text>
+  <text x="600" y="420" font-size="12" fill="#444">REQUEST_GREEN / CANNOT_CLEAR / RELEASE</text>
+  <text x="600" y="445" font-size="12" fill="#444">applied to that signal's SignalController</text>
+  <text x="600" y="465" font-size="11" fill="#888">(the controller is the source of truth —</text>
+  <text x="600" y="480" font-size="11" fill="#888">it can refuse an unsafe command)</text>
+
+  <line x1="710" y1="250" x2="710" y2="300" stroke="#555" stroke-width="2" marker-end="url(#arrow)" stroke-dasharray="4,3"/>
+</svg>

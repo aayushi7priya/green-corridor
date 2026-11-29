@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="560" viewBox="0 0 1300 560" font-family="Helvetica, Arial, sans-serif">
+  <rect width="1300" height="560" fill="#ffffff"/>
+  <text x="650" y="40" text-anchor="middle" font-size="26" font-weight="700" fill="#1a1a2e">Local Mode vs. Condense Mode — Same Decision Logic, Different Bus</text>
+
+  <defs>
+    <marker id="arrow3" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L9,3 L0,6 Z" fill="#555"/>
+    </marker>
+  </defs>
+
+  <!-- LOCAL column -->
+  <text x="300" y="90" text-anchor="middle" font-size="17" font-weight="700" fill="#1a1a2e">Local (main.py)</text>
+  <rect x="80" y="110" width="440" height="80" rx="10" fill="#e8f0fe" stroke="#3b6fd4" stroke-width="2"/>
+  <text x="300" y="140" text-anchor="middle" font-size="13" font-weight="700">sim/simulator.py</text>
+  <text x="300" y="160" text-anchor="middle" font-size="11" fill="#444">generates ambulance + 40 cars in-process</text>
+  <text x="300" y="177" text-anchor="middle" font-size="10" fill="#777">(or INPUT_SOURCE=kafka to read real feed)</text>
+
+  <line x1="300" y1="190" x2="300" y2="215" stroke="#555" stroke-width="2" marker-end="url(#arrow3)"/>
+
+  <rect x="80" y="215" width="440" height="60" rx="10" fill="#fff4e0" stroke="#d99a2b" stroke-width="2"/>
+  <text x="300" y="250" text-anchor="middle" font-size="13" font-weight="700">core/bus.py — in-memory Bus</text>
+
+  <line x1="300" y1="275" x2="300" y2="300" stroke="#555" stroke-width="2" marker-end="url(#arrow3)"/>
+
+  <rect x="80" y="300" width="440" height="120" rx="10" fill="#e6f7ec" stroke="#2fa360" stroke-width="2"/>
+  <text x="300" y="325" text-anchor="middle" font-size="13" font-weight="700">stages/s1_clean → s2_progress →</text>
+  <text x="300" y="343" text-anchor="middle" font-size="13" font-weight="700">s3_signal → s4_vehicle → s5_metrics</text>
+  <text x="300" y="368" text-anchor="middle" font-size="11" fill="#444">pure functions, no transport code,</text>
+  <text x="300" y="386" text-anchor="middle" font-size="11" fill="#444">talk only to bus.publish / bus.consume</text>
+  <text x="300" y="403" text-anchor="middle" font-size="11" fill="#444">drives sim/signal_controller.py directly</text>
+
+  <line x1="300" y1="420" x2="300" y2="445" stroke="#555" stroke-width="2" marker-end="url(#arrow3)"/>
+
+  <rect x="80" y="445" width="440" height="60" rx="10" fill="#f0e8fc" stroke="#7b4fd1" stroke-width="2"/>
+  <text x="300" y="470" text-anchor="middle" font-size="13" font-weight="700">gateway/app.py</text>
+  <text x="300" y="488" text-anchor="middle" font-size="11" fill="#444">single process, FastAPI on :8000</text>
+
+  <!-- divider -->
+  <line x1="650" y1="90" x2="650" y2="520" stroke="#ccc" stroke-width="2" stroke-dasharray="6,5"/>
+  <text x="650" y="515" text-anchor="middle" font-size="22" fill="#aaa">⇄</text>
+
+  <!-- CONDENSE column -->
+  <text x="990" y="90" text-anchor="middle" font-size="17" font-weight="700" fill="#1a1a2e">Condense (deployed)</text>
+  <rect x="770" y="110" width="440" height="80" rx="10" fill="#e8f0fe" stroke="#3b6fd4" stroke-width="2"/>
+  <text x="990" y="140" text-anchor="middle" font-size="13" font-weight="700">kafka_producer.py</text>
+  <text x="990" y="160" text-anchor="middle" font-size="11" fill="#444">separate standalone deployment,</text>
+  <text x="990" y="177" text-anchor="middle" font-size="10" fill="#777">publishes ambulance + cars to real Kafka</text>
+
+  <line x1="990" y1="190" x2="990" y2="215" stroke="#555" stroke-width="2" marker-end="url(#arrow3)"/>
+
+  <rect x="770" y="215" width="440" height="60" rx="10" fill="#fff4e0" stroke="#d99a2b" stroke-width="2"/>
+  <text x="990" y="250" text-anchor="middle" font-size="13" font-weight="700">Condense-hosted Kafka — real topics</text>
+
+  <line x1="990" y1="275" x2="990" y2="300" stroke="#555" stroke-width="2" marker-end="url(#arrow3)"/>
+
+  <rect x="770" y="300" width="440" height="120" rx="10" fill="#e6f7ec" stroke="#2fa360" stroke-width="2"/>
+  <text x="990" y="325" text-anchor="middle" font-size="13" font-weight="700">condense_bridge.py</text>
+  <text x="990" y="348" text-anchor="middle" font-size="11" fill="#444">trimmed reimplementation of the same</text>
+  <text x="990" y="366" text-anchor="middle" font-size="11" fill="#444">S3 decision rule + S4-style alert check,</text>
+  <text x="990" y="384" text-anchor="middle" font-size="11" fill="#444">because Condense's invocation breaks the</text>
+  <text x="990" y="402" text-anchor="middle" font-size="11" fill="#444">package's absolute imports (core.*, stages.*)</text>
+
+  <line x1="990" y1="420" x2="990" y2="445" stroke="#555" stroke-width="2" marker-end="url(#arrow3)"/>
+
+  <rect x="770" y="445" width="440" height="60" rx="10" fill="#f0e8fc" stroke="#7b4fd1" stroke-width="2"/>
+  <text x="990" y="470" text-anchor="middle" font-size="13" font-weight="700">condense_frontend.py</text>
+  <text x="990" y="488" text-anchor="middle" font-size="11" fill="#444">separate deployment, Condense HTTPs exposure</text>
+
+  <text x="650" y="545" text-anchor="middle" font-size="12" fill="#777">Same decision rules on both sides — the Bus/Kafka boundary is the only thing that changes.</text>
+</svg>
