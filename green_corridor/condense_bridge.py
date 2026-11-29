@@ -169,19 +169,21 @@ def main() -> None:
     )
 
     ambulances: dict[str, tuple[float, float]] = {}
+    ambulance_route_pos: dict[str, float] = {}  # ambulance_id -> route_pos_m
     alerted_recently: dict[str, float] = {}  # vehicle_id -> last alert ts, debounce
     currently_alerted: set[str] = set()
     alerted_since: dict[str, float] = {}  # vehicle_id -> ts it became ALERTED
     ALERT_DEBOUNCE_S = 5.0
-    # kafka_producer.py loops the ambulance and every car around the same
-    # short route forever (no "reaches destination and stops" like the local
-    # simulator has) -- on a short enough loop, a car can stay within
-    # alert_radius_m * 1.5 of the ambulance across laps and never cross the
-    # distance-based clear threshold at all, leaving it ALERTED permanently.
-    # This is a backstop independent of distance: no real "move aside"
-    # warning should still be live this long after it fired -- kept short
-    # since this is a simulated demo corridor, not real traffic.
-    MAX_ALERT_DURATION_S = 5.0
+    # How far behind the ambulance (in route metres) a car has to fall before
+    # it counts as "passed" -- mirrors stages/s4_vehicle.py's CLEAR_TRIGGER_M.
+    CLEAR_TRIGGER_M = -20.0
+    # Last-resort backstop, independent of position: kafka_producer.py loops
+    # the ambulance/cars around the route forever, so on a short enough loop
+    # a car could end up oscillating ahead/behind the ambulance across laps
+    # in a way the route-position check alone doesn't cleanly resolve. Kept
+    # long (rarely triggers in practice) so it doesn't fight the route-based
+    # check and force-clear a car that's still genuinely being approached.
+    MAX_ALERT_DURATION_S = 25.0
 
     signal_controllers = {
         sid: SignalController(sid, cfg, seed=hash(sid) % (2**31))
@@ -221,6 +223,7 @@ def main() -> None:
                 ambulances[device_id] = latlng
                 amb_lat, amb_lng = latlng
                 amb_route_pos_m = MAIN_ROUTE.project(amb_lat, amb_lng).route_pos_m
+                ambulance_route_pos[device_id] = amb_route_pos_m
                 amb_speed_mps = float(payload.get("speed_mps") or 0.0)
                 for sid, cfg in SIGNALS_REGISTRY.items():
                     dist_m = cfg["route_pos_m"] - amb_route_pos_m
@@ -283,12 +286,28 @@ def main() -> None:
 
             was_alerted = device_id in currently_alerted
             is_within_radius = nearest_distance_m is not None and nearest_distance_m <= alert_radius_m
-            # Hysteresis: clear only once well outside the radius, so a car
-            # sitting right at the boundary doesn't flicker alerted/cleared.
-            # Or, regardless of distance, once it's been alerted for more
-            # than MAX_ALERT_DURATION_S -- a demo "move aside" warning
-            # shouldn't realistically sit active any longer than that.
-            is_clear = nearest_distance_m is not None and nearest_distance_m > alert_radius_m * 1.5
+
+            # The real "has the ambulance passed this car" signal: project
+            # both onto the route and check whether the car is now behind
+            # it, the same way stages/s4_vehicle.py already does locally.
+            # Straight-line distance alone can't tell "passed" from "still
+            # approaching" -- a car just behind the ambulance can be just as
+            # close as one just ahead -- which is why a passed car could
+            # stay yellow indefinitely before this.
+            is_passed = False
+            if nearest_amb_id is not None and nearest_amb_id in ambulance_route_pos:
+                car_route_pos_m = MAIN_ROUTE.project(car_lat, car_lng).route_pos_m
+                amb_route_pos_m = ambulance_route_pos[nearest_amb_id]
+                # Normalize into (-length/2, length/2] so a wrap-around lap
+                # (ambulance loops back to ~0 while the car is still near the
+                # route's end) doesn't look like "the car is way ahead".
+                delta = car_route_pos_m - amb_route_pos_m
+                length = MAIN_ROUTE.length_m
+                delta = (delta + length / 2) % length - length / 2
+                is_passed = delta <= CLEAR_TRIGGER_M
+            # Distance-based hysteresis stays as a fallback for the rare case
+            # a car can't be meaningfully projected onto the route at all.
+            is_clear = is_passed or (nearest_distance_m is not None and nearest_distance_m > alert_radius_m * 1.5)
             timed_out = was_alerted and (now - alerted_since.get(device_id, now)) > MAX_ALERT_DURATION_S
             car_ts = payload.get("timestamp")
 
