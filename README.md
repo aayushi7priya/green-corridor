@@ -15,6 +15,8 @@ The pipeline logic itself doesn't know which mode it's in: every stage only
 ever calls `bus.publish` / `bus.consume`, never anything broker-specific, so
 the local and Condense paths share the exact same decision code.
 
+![System architecture](diagrams/architecture_overview.svg)
+
 ## What's implemented
 
 - **Simulator** (`sim/`): 1 ambulance, up to 100 background cars (40 by
@@ -83,6 +85,8 @@ isn't persisted into git.
 
 Three pieces, each a separate Condense Application, all from one Docker
 image (`RUN_TARGET` env var picks which script runs):
+
+![What runs on Condense](diagrams/condense_pipeline.svg)
 
 | App | Script | What it does |
 | --- | --- | --- |
